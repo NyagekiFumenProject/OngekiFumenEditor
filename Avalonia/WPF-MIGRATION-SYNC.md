@@ -556,3 +556,10 @@ git show -s --format='%h %ad %s%n%p' --date=iso <mergeCommit>      # 同步 merg
 - 文案：三语 `SettingsToolTipEditorRecoveryUndoPosition` 删除「当前限制：未记录包装动作」的过时说明。
 - 测试：新增 `tests/undo-recovery/` 无窗口控制台检查（20 项：关×5、开且不可见×10、开且可见×2、预览×3，含计数行回归拦截），Release 构建 0 错误，`tests/grid-placement` 回归 262 项通过；测试取消设置保存事件、反射置位开关字段，不启动编辑器窗口。
 - Avalonia：本次未移植，不改变现有同步点 `8b2940785`。
+
+## 2026-12-06：修复镜像换色撤销挂轨与克隆保真（WPF，审核条目 A-03）
+
+- 修复：`MenuItemAction_MirrorLaneColors` 撤销只增删轨道、未恢复 Tap/Hold 的 `ReferenceLaneStart`，撤销态下静默悬空并在保存后丢失挂轨；现按实际被镜像轨道逐一配对，执行/撤销/重做三路对称增删轨道与改挂，无可镜像轨道时不注册撤销项。生成时补全首节点与子段 `CurveInterpolaterFactory`、首节点 `IsTransparent`，曲线控制点改用 `CopyNew()` 并显式补 `Tag`（`Copy` 链不复制 Tag），控制点引用由 `InsertControlObject` 设置。
+- 测试：新增 `tests/mirror-lane-colors/` 无窗口控制台检查 70 项（执行保真、撤销恢复、重做改挂、无选择/子段未全选/Center 跳过、Center 与可镜像轨道混合、多轨道逐条对应、默认插值器保持；该目录按 `/tests/` 规则仅保留本地）；Release 构建 0 错误，`tests/grid-placement` 262 项与 `tests/undo-recovery` 20 项回归通过。
+- 备注：未添加「可镜像类型」预筛选，轨道选择与 `Center` 等不可镜像类型的兼容由镜像生成阶段的跳过与实际配对承担。
+- Avalonia：本次未移植，不改变现有同步点 `8b2940785`。

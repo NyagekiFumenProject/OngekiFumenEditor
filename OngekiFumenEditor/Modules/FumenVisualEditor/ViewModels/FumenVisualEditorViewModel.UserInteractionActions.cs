@@ -361,32 +361,45 @@ namespace OngekiFumenEditor.Modules.FumenVisualEditor.ViewModels
                 return;
             }
 
-            List<ConnectableStartObject> newLaneObjects = null;
+            List<ConnectableStartObject> mirroredLaneObjects = new();
+            var newLaneObjects = MirrorLaneColors(laneObjects, mirroredLaneObjects).ToList();
+            if (newLaneObjects.Count == 0)
+            {
+                return;
+            }
+
+            void RestoreDock(bool toNew)
+            {
+                for (var i = 0; i != newLaneObjects.Count; i++)
+                {
+                    var oldLane = mirroredLaneObjects[i];
+                    var newLane = newLaneObjects[i];
+                    foreach (var tap in Fumen.Taps.Where(t => t.ReferenceLaneStart == (toNew ? oldLane : newLane)))
+                        tap.ReferenceLaneStart = (LaneStartBase)(toNew ? newLane : oldLane);
+                    foreach (var hold in Fumen.Holds.Where(h => h.ReferenceLaneStart == (toNew ? oldLane : newLane)))
+                        hold.ReferenceLaneStart = (LaneStartBase)(toNew ? newLane : oldLane);
+                }
+            }
             var executeOrRedo = () =>
             {
-                if (newLaneObjects is null)
-                {
-                    newLaneObjects = MirrorLaneColors(laneObjects).ToList();
-                }
-                else
-                {
-                    Fumen.RemoveObjects(laneObjects);
-                    Fumen.AddObjects(newLaneObjects);
-                }
+                Fumen.RemoveObjects(mirroredLaneObjects);
+                Fumen.AddObjects(newLaneObjects);
+                RestoreDock(true);
                 newLaneObjects.ForEach(SelectLaneObjects);
             };
 
             var undo = () =>
             {
-                Fumen.RemoveObjects(newLaneObjects!);
-                Fumen.AddObjects(laneObjects);
-                laneObjects.ForEach(SelectLaneObjects);
+                Fumen.RemoveObjects(newLaneObjects);
+                Fumen.AddObjects(mirroredLaneObjects);
+                RestoreDock(false);
+                mirroredLaneObjects.ForEach(SelectLaneObjects);
             };
 
             UndoRedoManager.ExecuteAction(new LambdaUndoAction(Resources.MirrorSelectionLaneColors, executeOrRedo, undo));
         }
 
-        private IEnumerable<ConnectableStartObject> MirrorLaneColors(List<ConnectableStartObject> laneObjects)
+        private IEnumerable<ConnectableStartObject> MirrorLaneColors(List<ConnectableStartObject> laneObjects, List<ConnectableStartObject> mirroredLaneObjects)
         {
             foreach (var obj in laneObjects)
             {
@@ -401,9 +414,14 @@ namespace OngekiFumenEditor.Modules.FumenVisualEditor.ViewModels
                 if (startNode is null)
                     continue;
 
+                mirroredLaneObjects.Add(obj);
+
                 startNode.XGrid = obj.XGrid;
                 startNode.TGrid = obj.TGrid;
                 startNode.Tag = obj.Tag;
+                startNode.CurveInterpolaterFactory = obj.CurveInterpolaterFactory;
+                if (obj is LaneStartBase oldLaneStart)
+                    startNode.IsTransparent = oldLaneStart.IsTransparent;
 
                 foreach (var child in obj.Children)
                 {
@@ -412,33 +430,18 @@ namespace OngekiFumenEditor.Modules.FumenVisualEditor.ViewModels
                     newChild.TGrid = child.TGrid;
                     newChild.Tag = child.Tag;
                     newChild.CurvePrecision = child.CurvePrecision;
+                    newChild.CurveInterpolaterFactory = child.CurveInterpolaterFactory;
 
                     foreach (var curvePoint in child.PathControls)
                     {
-                        newChild.AddControlObject(new LaneCurvePathControlObject()
-                        {
-                            RefCurveObject = newChild,
-                            XGrid = curvePoint.XGrid,
-                            TGrid = curvePoint.TGrid,
-                            Tag = curvePoint.Tag,
-                        });
+                        var newCurvePoint = (LaneCurvePathControlObject)curvePoint.CopyNew();
+                        newCurvePoint.Tag = curvePoint.Tag;
+                        newChild.AddControlObject(newCurvePoint);
                     }
 
                     startNode.AddChildObject(newChild);
                 }
 
-                foreach (var tap in Fumen.Taps.Where(t => t.ReferenceLaneStart == obj))
-                {
-                    tap.ReferenceLaneStart = startNode;
-                }
-
-                foreach (var hold in Fumen.Holds.Where(h => h.ReferenceLaneStart == obj))
-                {
-                    hold.ReferenceLaneStart = startNode;
-                }
-
-                Fumen.RemoveObject(obj);
-                Fumen.AddObject(startNode);
                 yield return startNode;
             }
         }
