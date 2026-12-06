@@ -24,11 +24,11 @@ namespace OngekiFumenEditor.Base.OngekiObjects.Lane
         {
             base.Copy(fromObj);
 
-            if (fromObj is not ColorfulLaneStart cls)
+            if (fromObj is not IColorfulLane from)
                 return;
 
-            ColorId = cls.ColorId;
-            Brightness = cls.Brightness;
+            ColorId = from.ColorId;
+            Brightness = from.Brightness;
         }
     }
 }

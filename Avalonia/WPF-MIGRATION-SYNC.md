@@ -562,4 +562,9 @@ git show -s --format='%h %ad %s%n%p' --date=iso <mergeCommit>      # 同步 merg
 - 修复：`MenuItemAction_MirrorLaneColors` 撤销只增删轨道、未恢复 Tap/Hold 的 `ReferenceLaneStart`，撤销态下静默悬空并在保存后丢失挂轨；现按实际被镜像轨道逐一配对，执行/撤销/重做三路对称增删轨道与改挂，无可镜像轨道时不注册撤销项。生成时补全首节点与子段 `CurveInterpolaterFactory`、首节点 `IsTransparent`，曲线控制点改用 `CopyNew()` 并显式补 `Tag`（`Copy` 链不复制 Tag），控制点引用由 `InsertControlObject` 设置。
 - 测试：新增 `tests/mirror-lane-colors/` 无窗口控制台检查 70 项（执行保真、撤销恢复、重做改挂、无选择/子段未全选/Center 跳过、Center 与可镜像轨道混合、多轨道逐条对应、默认插值器保持；该目录按 `/tests/` 规则仅保留本地）；Release 构建 0 错误，`tests/grid-placement` 262 项与 `tests/undo-recovery` 20 项回归通过。
 - 备注：未添加「可镜像类型」预筛选，轨道选择与 `Center` 等不可镜像类型的兼容由镜像生成阶段的跳过与实际配对承担。
+
+## 2026-12-06：修复彩色轨道子段复制丢失颜色（WPF，审核条目 A-04）
+
+- 修复：`ColorfulLaneNext.Copy` 的类型判断误写为只接受 `ColorfulLaneStart`，导致复制整条彩色轨道时每个子段都退回默认 `Akari/3`，并经 ogkr 序列化固化为错误颜色；改为按 `IColorfulLane` 接口判断。`ColorfulLaneStart.Copy` 同步改为接口判断，父子共用同一语义。
+- 测试：新增 `tests/colorful-lane-copy/` 无窗口控制台检查 35 项（子段/首节点各向复制、整轨复制、默认色与普通轨道不回归、ogkr 序列化往返保留颜色；注入最小 IoC 驱动真实解析器，该目录按 `/tests/` 规则仅保留本地）；Release 构建 0 错误，`tests/grid-placement` 262 项、`tests/mirror-lane-colors` 70 项、`tests/undo-recovery` 20 项回归通过。反证：回退 `ColorfulLaneNext.Copy` 判断后该测试立即失败。
 - Avalonia：本次未移植，不改变现有同步点 `8b2940785`。
