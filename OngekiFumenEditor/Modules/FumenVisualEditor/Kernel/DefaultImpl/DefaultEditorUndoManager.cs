@@ -142,11 +142,13 @@ namespace OngekiFumenEditor.Modules.FumenVisualEditor.Kernel.DefaultImpl
                     NotifyOfPropertyChange(() => CanRedo);
                 }
 
+                IUndoableAction effectiveAction = action;
+
                 if (isRecoveryCurrentTime)
                 {
                     //remember currentTime and rebuild new action
                     var curTGrid = editor.GetCurrentTGrid();
-                    var wrappedAction = new CompositeUndoAction(action.Name, new[]
+                    effectiveAction = new CompositeUndoAction(action.Name, new[]
                     {
                         action,
                         LambdaUndoAction.Create(Resources.RememberRecoveryEditorTime,()=> { }  ,() =>{
@@ -156,8 +158,8 @@ namespace OngekiFumenEditor.Modules.FumenVisualEditor.Kernel.DefaultImpl
                     });
                 }
 
-                action.Execute();
-                ActionStack.Add(action);
+                effectiveAction.Execute();
+                ActionStack.Add(effectiveAction);
                 UndoActionCount++;
 
                 EnforceLimit();

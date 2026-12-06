@@ -542,3 +542,17 @@ git show -s --format='%h %ad %s%n%p' --date=iso <mergeCommit>      # 同步 merg
 - 基准（Release，2500 轨道 × 20000 次）：305 ms / 1.4 MB → 0.01 ms / 0 B（旧实现以 `List` 枚举模拟，为下界）。
 - 文档：`OngekiFumenEditor/docs/ogkr-parser-performance-review-2026-11-26.md` 新增 §8.6。
 - Avalonia：本次未移植，不改变现有同步点 `8b2940785`。
+
+## 2026-11-28：新增非 View 层 WPF 平台依赖清单（WPF）
+
+- 文档：新增 `OngekiFumenEditor/docs/wpf-platform-usage-non-view-2026-11-28.html`，静态扫描 WPF 树中排除 `UI/`、`**/Views/**`、`*.xaml.cs` 后的 1057 个 `.cs`，列出 172 个引用 `System.Windows.*` 的文件（其中 144 个存在实际类型使用，851 行命中、89 个类型），按 C1–C13 分类给出类型、文件、行号清单，并附公共契约暴露点、WinForms/System.Drawing/PInvoke/Microsoft.Win32 统计与 WPF→Avalonia 映射建议。
+- 关键结论：渲染宿主（`SkiaRenderControlBase : FrameworkElement`、`CompositionTarget.Rendering`、`PresentationSource`、`D3DImage`/`WindowInteropHelper`、`WriteableBitmap`）、`Application.Current.Dispatcher`（含所有 ViewModel 的基类 `CommonPropertyChangedBase`）、`MessageBox`（25 文件 79 处）、键位（`Key`/`ModifierKeys`/`KeyGesture`）是非 View 层的主要耦合点。
+- 性质：纯文档记录；未修改任何 WPF 代码。
+- Avalonia：本次未移植，不改变现有同步点 `8b2940785`。
+
+## 2026-12-06：修复撤销恢复时间点设置未生效（WPF，审核条目 A-01）
+
+- 修复：`DefaultEditorUndoManager.ExecuteAction` 在设置 `RecoveryCurrentTimeAfterExecuteAction` 开启时构造了位置恢复包装动作（`CompositeUndoAction`）却未使用，实际仍执行并入栈原始动作；改为执行并入栈包装动作，撤销时在设计模式且原时间点不可见才滚回。
+- 文案：三语 `SettingsToolTipEditorRecoveryUndoPosition` 删除「当前限制：未记录包装动作」的过时说明。
+- 测试：新增 `tests/undo-recovery/` 无窗口控制台检查（20 项：关×5、开且不可见×10、开且可见×2、预览×3，含计数行回归拦截），Release 构建 0 错误，`tests/grid-placement` 回归 262 项通过；测试取消设置保存事件、反射置位开关字段，不启动编辑器窗口。
+- Avalonia：本次未移植，不改变现有同步点 `8b2940785`。

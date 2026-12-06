@@ -285,3 +285,6 @@ AGENTS.md
 
 # Local-only working notes (kept out of the repository)
 /docs/
+
+# Local test harnesses (kept out of the repository)
+/tests/

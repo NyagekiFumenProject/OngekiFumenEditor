@@ -3295,7 +3295,7 @@
     <value>Time between automatic saves, in minutes, not saves per minute. Applies only while auto-save is enabled. Use a positive value: smaller values save more often and perform more disk writes; larger values leave a longer unsaved interval.</value>
   </data>
   <data name="SettingsToolTipEditorRecoveryUndoPosition" xml:space="preserve">
-    <value>Checked: requests remembering an action’s time position so undo can return to it when it is outside the design-mode viewport.&#xA;Unchecked: requests keeping the current view position.&#xA;Current limitation: the undo wrapper is not recorded by the WPF implementation, so this option currently does not restore the position.</value>
+    <value>Checked: requests remembering an action time position so undo can return to it when it is outside the design-mode viewport.&#xA;Unchecked: requests keeping the current view position.</value>
   </data>
   <data name="SettingsToolTipEditorEnableUndoLimit" xml:space="preserve">
     <value>Checked: caps the retained action history at the configured count and discards the oldest excess entries.&#xA;Unchecked: removes the count cap, but does not recover entries already discarded.&#xA;This controls undo/redo history, not chart object count.</value>

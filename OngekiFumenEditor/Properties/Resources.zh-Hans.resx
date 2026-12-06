@@ -3262,7 +3262,7 @@
     <value>两次自动保存之间的时间间隔，单位分钟，不是每分钟保存次数。仅在启用自动保存时有效。请填写正数；数值越小保存越频繁，磁盘写入也越频繁；数值越大，未保存的时间跨度越长。</value>
   </data>
   <data name="SettingsToolTipEditorRecoveryUndoPosition" xml:space="preserve">
-    <value>勾选：用于请求记录操作的时间位置，并在设计模式撤销时、该位置不可见的情况下返回那里。&#xA;取消勾选：保留当前视图位置。&#xA;当前限制：WPF 实现未将位置恢复动作加入撤销记录，因此此开关目前不会恢复位置。</value>
+    <value>勾选：用于记录操作的时间位置，并在设计模式撤销时、该位置不可见的情况下返回那里。&#xA;取消勾选：保留当前视图位置。</value>
   </data>
   <data name="SettingsToolTipEditorEnableUndoLimit" xml:space="preserve">
     <value>勾选：按下方数量限制保留的操作历史，超过上限时丢弃最旧记录。&#xA;取消勾选：不设数量上限，但不会恢复此前已经丢弃的记录。&#xA;此项控制撤销／重做历史，不限制谱面物件数量。</value>
