@@ -592,3 +592,16 @@ git show -s --format='%h %ad %s%n%p' --date=iso <mergeCommit>      # 同步 merg
   - `SaveWindowPosition` 兼容属性保留但未实现持久化；`WindowTitleBrush`/`GlowBrush`/`WindowTransitionsEnabled` 等 MahApps 专属属性在 `SplashScreenView`/`MainWindowView` 移除；标题栏双击最大化/系统菜单未实现，拖动/缩放依赖便携宿主 caption/border 处理。
   - 仍引用 MahApps.Metro 资源（画笔/控件主题仍在用）与 `System.Windows.Forms` 目录选择框；`LibreWPF.Transport` 仍加载 `PresentationNative_cor3.dll`。
 - Avalonia：本次未移植，不改变现有同步点 `8b2940785`。
+
+## 2026-12-16：LibreWPF preview.69 已知问题整改（WPF）
+
+- 分支/基线：`libreWPF`，承接 2026-12-15 方法 2.2 提交 `dbb07112`。
+- 解析加载性能：`CommonPropertyChangedBase` 新增 `AsyncLocal` 的 `SuppressUIThreadMarshaling()`，在 ogkr/nyageki 解析构建期绕过 Caliburn 同步 `Dispatcher.Invoke`，模型内部通知在当前线程同步派发；`OngekiFumen`、`FumenMetaInfo`/`BpmDef`、`RangeValue`、`IndividualSoflanAreaListMap` 改继承 `CommonPropertyChangedBase`。Release 后台实例 `open_fast` 22–41s → 1.19–1.22s（二次 5.85s），`open_proj` 0.49s，打开后谱面计数与基线一致。
+- 便携窗口非客户区：Gemini `PortableWindow` 对 ProGPU 宿主 HWND 安装 `comctl32` 子类钩子（`WM_NCCALCSIZE` 返回 0 使 client=outer，`WM_NCHITTEST` 提供 7px 缩放命中区），Loaded 后 `ReconcileNaturalOuterBounds` 对齐配置外框；实测外框=client=1000x800（DPI 96）、命中码 L/R/T/B/TL/BR 正确，双击最大化 1920x1032 与还原 1600x920 正常。
+- MahApps 行为：补全标题栏双击最大化/还原、原生右键系统菜单（标题栏右键与标题图标左键，`GetSystemMenu`/`TrackPopupMenuEx`）、每窗口类型 `SaveWindowPosition` 持久化（`PortableWindowPlacementStore`，Splash 位置/尺寸跨重启精确复原）、Splash `WindowTitleBrush`/`GlowBrush`/按钮显隐行为、`GlowBrush`/`NonActiveGlowBrush` 边框等价实现。
+- MahApps/ControlzEx 清理：Gemini 移除 `MahApps.Metro` 包、`App.xaml` 移除 `Light.Blue.xaml` 合并（`MahApps.Brushes.Highlight` 实测 `#FF00589F` 改为本地 `HighlightTextBrush`）、`AppBootstrapper` 改用 `Application.Current.Dispatcher.Invoke`、移除 `WindowButtonCommands` 样式与残留 using；`tests/bullet-placement` 同步清理 MahApps 资源/引用；输出与 deps 无 MahApps/ControlzEx。
+- WinForms 清理：目录选择改用 `Microsoft.Win32.OpenFolderDialog`（`FileDialogHelper` + 音频/日志/程序设置页）；移除残留 using；NAudio 默认输出改 `WaveOutEvent` 并排除 `NAudio.WinForms`；SharpVectors 仅显式引用 WPF 程序集（排除 `Rendering.Gdi`）。运行期不再加载 `System.Windows.Forms`/`NAudio.WinForms`/`SharpVectors.Rendering.Gdi`；独立便携宿主探针验证 `OpenFolderDialog` 可弹出并取消。
+- 原生依赖/渲染差异：`PresentationNative_cor3.dll` 来源为共享框架 `Microsoft.WindowsDesktop.App/10.0.12`（非应用本地），由 LibreWPF 托管 WPF 的 `OSVersionHelper` 静态构造在 Windows 调用；`wpfgfx_cor3.dll` 未加载，待上游移除。标题图标改从 `logo32.ico` 提取 32x32 首帧为 `Resources/Icons/logo32.png`（LibreWPF 便携 ICO 解码器会选 256x256 帧），图标区域 d>24 差异 56.22% → 0.11%（59 px）；标题文字 bbox 与基线一致 `(40,10)-(168,22)`，残余为 ClearType 彩色子像素 vs ProGPU 灰度抗锯齿。另移除 `FumenBulletPalleteListViewerView.xaml` 3 处不受 portable 文本集成支持的 `TextDecorations="Baseline"`，并适配测试 harness 的 portable 编码/键盘状态限制。
+- 验证：`dotnet build OngekiFumenEditor.sln -c Release` 0 error（主项目 Debug 0 error）；最终 1600x920 激活态截图 vs 原生 WPF 基线整体 d>24=0.96%、标题栏 d>24=1.89%、top-chrome d>24=2.50%、editor d>24=0.75%；完整 MCP e2e **1237/1238**（唯一失败为既有 ISF 规则期望失配）；`grid-placement` 262、`soflan-group-tree` 290、`hit-ranges` 通过、`sixlabors-removal` 47，`bullet-placement` 到既有失配 `window deactivation does not cancel the batch placement session` 为止其余通过。
+- 文档：`OngekiFumenEditor/docs/librewpf-progpu-port-2026-12-15.md` 新增 2026-12-16 整改与验证章节。
+- Avalonia：本次未移植，不改变现有同步点 `8b2940785`。

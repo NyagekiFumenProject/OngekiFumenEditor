@@ -1,4 +1,5 @@
 using OngekiFumenEditor.Base;
+using OngekiFumenEditor.Utils;
 using System.Collections.Generic;
 using System.ComponentModel.Composition;
 using System.IO;
@@ -48,6 +49,7 @@ namespace OngekiFumenEditor.Parser.Ogkr
                 // 用 Task.Run 把整段读取调度到线程池,避免阻塞 caller 的同步上下文。
                 await Task.Run(() =>
                 {
+                    using var suppressionScope = CommonPropertyChangedBase.SuppressUIThreadMarshaling();
                     string line;
                     var lineCount = 0;
                     while ((line = reader.ReadLine()) != null)

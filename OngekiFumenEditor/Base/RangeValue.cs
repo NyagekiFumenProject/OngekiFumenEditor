@@ -1,9 +1,9 @@
-using Caliburn.Micro;
+using OngekiFumenEditor.Utils;
 using System;
 
 namespace OngekiFumenEditor.Base
 {
-    public class RangeValue : PropertyChangedBase
+    public class RangeValue : CommonPropertyChangedBase
     {
         private float minValue;
         private float maxValue;

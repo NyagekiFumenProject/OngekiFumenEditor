@@ -19,7 +19,6 @@ using System.Windows.Media.Imaging;
 using Caliburn.Micro;
 using Gemini.Framework.Services;
 using Gemini.Modules.Output;
-using MahApps.Metro.Controls;
 using OngekiFumenEditor.Base;
 using OngekiFumenEditor.Base.Collections;
 using OngekiFumenEditor.Base.OngekiObjects;
@@ -375,7 +374,7 @@ public class AppBootstrapper : Gemini.AppBootstrapper
 
         var logo = new BitmapImage();
         logo.BeginInit();
-        logo.UriSource = new Uri("pack://application:,,,/OngekiFumenEditor;component/Resources/Icons/logo32.ico");
+        logo.UriSource = new Uri("pack://application:,,,/OngekiFumenEditor;component/Resources/Icons/logo32.png");
         logo.EndInit();
         IoC.Get<WindowTitleHelper>().Icon = logo;
 
@@ -633,7 +632,7 @@ public class AppBootstrapper : Gemini.AppBootstrapper
                 }
                 else
                 {
-                    Application.Current.Invoke(() =>
+                    Application.Current.Dispatcher.Invoke(() =>
                     {
                         var exceptionWindow = new ExceptionTermWindow(innerMessage, resuceFolders, logFile, dumpFile);
                         return exceptionWindow.ShowDialog();

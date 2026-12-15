@@ -2,6 +2,7 @@ using OngekiFumenEditor.Kernel.Graphics.Text;
 using OngekiFumenEditor.Modules.OptionGeneratorTools.Kernel;
 using OngekiFumenEditor.Modules.OptionGeneratorTools.Models;
 using OngekiFumenEditor.Utils;
+using SkiaSharp;
 using System.Globalization;
 using System.IO;
 using System.Windows.Media;
@@ -311,40 +312,30 @@ internal static class Program
 
     private static void WritePng(string path, int width, int height, Func<int, int, (int R, int G, int B, int A)> pixel)
     {
-        var bitmap = BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgra32, null,
-            CreateBgraPixels(width, height, pixel), width * 4);
-        var encoder = new PngBitmapEncoder();
-        encoder.Frames.Add(BitmapFrame.Create(bitmap));
-        using var stream = File.Create(path);
-        encoder.Save(stream);
-    }
-
-    private static void WriteJpeg(string path, int width, int height)
-    {
-        var bitmap = BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgra32, null,
-            CreateBgraPixels(width, height, (_, _) => (0, 255, 0, 255)), width * 4);
-        var encoder = new JpegBitmapEncoder();
-        encoder.Frames.Add(BitmapFrame.Create(bitmap));
-        using var stream = File.Create(path);
-        encoder.Save(stream);
-    }
-
-    private static byte[] CreateBgraPixels(int width, int height, Func<int, int, (int R, int G, int B, int A)> pixel)
-    {
-        var pixels = new byte[width * height * 4];
+        var rgba = new byte[width * height * 4];
         for (var y = 0; y < height; y++)
         {
             for (var x = 0; x < width; x++)
             {
                 var (r, g, b, a) = pixel(x, y);
                 var index = (y * width + x) * 4;
-                pixels[index + 0] = (byte)b;
-                pixels[index + 1] = (byte)g;
-                pixels[index + 2] = (byte)r;
-                pixels[index + 3] = (byte)a;
+                rgba[index + 0] = (byte)r;
+                rgba[index + 1] = (byte)g;
+                rgba[index + 2] = (byte)b;
+                rgba[index + 3] = (byte)a;
             }
         }
-        return pixels;
+        File.WriteAllBytes(path, ImageUtils.EncodePng(rgba, width, height));
+    }
+
+    private static void WriteJpeg(string path, int width, int height)
+    {
+        using var bitmap = new SKBitmap(width, height, SKColorType.Rgba8888, SKAlphaType.Unpremul);
+        for (var y = 0; y < height; y++)
+            for (var x = 0; x < width; x++)
+                bitmap.SetPixel(x, y, new SKColor(0, 255, 0, 255));
+        using var encoded = bitmap.Encode(SKEncodedImageFormat.Jpeg, 90);
+        File.WriteAllBytes(path, encoded.ToArray());
     }
 
     private static int RowMarker(byte[] pixels, int width, int row) => pixels[row * width * 4];

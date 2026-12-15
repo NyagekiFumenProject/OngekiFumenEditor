@@ -4,7 +4,6 @@ using OngekiFumenEditor.Parser;
 using OngekiFumenEditor.Properties;
 using System.Collections.Generic;
 using System.Linq;
-using System.Windows.Forms;
 
 namespace OngekiFumenEditor.Utils
 {
@@ -54,16 +53,22 @@ namespace OngekiFumenEditor.Utils
 
         #region For Directory
 
-        public static bool OpenDirectory(string title, out string folderPath)
+        public static bool OpenDirectory(string title, out string folderPath, string initialDirectory = null)
         {
-            using var dialog = new FolderBrowserDialog();
-            dialog.UseDescriptionForTitle = true;
-            dialog.Description = title;
+            var dialog = new Microsoft.Win32.OpenFolderDialog();
+            if (!string.IsNullOrWhiteSpace(title))
+                dialog.Title = title;
+            if (!string.IsNullOrWhiteSpace(initialDirectory))
+                dialog.InitialDirectory = initialDirectory;
 
-            var result = dialog.ShowDialog();
-            folderPath = dialog.SelectedPath;
+            if (dialog.ShowDialog() == true)
+            {
+                folderPath = dialog.FolderName;
+                return true;
+            }
 
-            return result == DialogResult.OK;
+            folderPath = null;
+            return false;
         }
 
         #endregion

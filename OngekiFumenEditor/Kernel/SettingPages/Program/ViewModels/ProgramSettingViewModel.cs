@@ -20,7 +20,7 @@ using System.Reflection;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Windows.Forms;
+using System.Windows;
 
 namespace OngekiFumenEditor.Kernel.SettingPages.Program.ViewModels
 {
@@ -178,12 +178,9 @@ namespace OngekiFumenEditor.Kernel.SettingPages.Program.ViewModels
 
         public void OnDumpFolderPathButtonClick()
         {
-            using var openFolderDialog = new FolderBrowserDialog();
-            openFolderDialog.ShowNewFolderButton = true;
-            openFolderDialog.SelectedPath = Path.GetFullPath(AppDirectoryHelper.ResolveRelative(Setting.DumpFileDirPath));
-            if (openFolderDialog.ShowDialog() == DialogResult.OK)
+            var initialDirectory = Path.GetFullPath(AppDirectoryHelper.ResolveRelative(Setting.DumpFileDirPath));
+            if (FileDialogHelper.OpenDirectory(Resources.CrashDumpFileOutput, out var folderPath, initialDirectory))
             {
-                var folderPath = openFolderDialog.SelectedPath;
                 if (!Directory.Exists(folderPath))
                 {
                     MessageBox.Show(Resources.ErrorFolderIsEmpty);
@@ -234,7 +231,7 @@ namespace OngekiFumenEditor.Kernel.SettingPages.Program.ViewModels
                     },
                     Command = new ShellCommand
                     {
-                        Path = Application.ExecutablePath,
+                        Path = Environment.ProcessPath,
                         Argument = "%1"
                     },
                     Description = "Ongeki Fumen Editor Fumen Project File",
@@ -254,7 +251,7 @@ namespace OngekiFumenEditor.Kernel.SettingPages.Program.ViewModels
                     },
                     Command = new ShellCommand
                     {
-                        Path = Application.ExecutablePath,
+                        Path = Environment.ProcessPath,
                         Argument = "%1"
                     },
                     Description = "Ongeki Fumen Editor Fumen File",
@@ -274,7 +271,7 @@ namespace OngekiFumenEditor.Kernel.SettingPages.Program.ViewModels
                     },
                     Command = new ShellCommand
                     {
-                        Path = Application.ExecutablePath,
+                        Path = Environment.ProcessPath,
                         Argument = "%1"
                     },
                     Description = "Ongeki Fumen File",
@@ -294,7 +291,7 @@ namespace OngekiFumenEditor.Kernel.SettingPages.Program.ViewModels
                     },
                     Command = new ShellCommand
                     {
-                        Path = Application.ExecutablePath,
+                        Path = Environment.ProcessPath,
                         Argument = "%1"
                     },
                     Description = "Ongeki Fumen Editor Script File",
@@ -328,7 +325,7 @@ namespace OngekiFumenEditor.Kernel.SettingPages.Program.ViewModels
 
         public void ResetAllSettings()
         {
-            if (MessageBox.Show(Resources.ResetAllSettingComfirm, Resources.Warning, MessageBoxButtons.YesNo) != DialogResult.Yes)
+            if (MessageBox.Show(Resources.ResetAllSettingComfirm, Resources.Warning, MessageBoxButton.YesNo) != MessageBoxResult.Yes)
                 return;
 
             var settingList = new ApplicationSettingsBase[] {

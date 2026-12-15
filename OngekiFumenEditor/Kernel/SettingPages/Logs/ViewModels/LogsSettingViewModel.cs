@@ -4,7 +4,7 @@ using OngekiFumenEditor.Properties;
 using OngekiFumenEditor.Utils;
 using System.ComponentModel.Composition;
 using System.IO;
-using System.Windows.Forms;
+using System.Windows;
 
 namespace OngekiFumenEditor.Kernel.SettingPages.Logs.ViewModels
 {
@@ -35,12 +35,9 @@ namespace OngekiFumenEditor.Kernel.SettingPages.Logs.ViewModels
 
         public void OnLogsFolderPathButtonClick()
         {
-            using var openFolderDialog = new FolderBrowserDialog();
-            openFolderDialog.ShowNewFolderButton = true;
-            openFolderDialog.SelectedPath = Path.GetFullPath(AppDirectoryHelper.ResolveRelative(Setting.LogFileDirPath));
-            if (openFolderDialog.ShowDialog() == DialogResult.OK)
+            var initialDirectory = Path.GetFullPath(AppDirectoryHelper.ResolveRelative(Setting.LogFileDirPath));
+            if (FileDialogHelper.OpenDirectory(Resources.LoggerFolder, out var folderPath, initialDirectory))
             {
-                var folderPath = openFolderDialog.SelectedPath;
                 if (!Directory.Exists(folderPath))
                 {
                     MessageBox.Show(Resources.ErrorFolderIsEmpty);

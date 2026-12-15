@@ -139,16 +139,23 @@ internal static class BehaviorChecks
         view.Measure(new Size(1700, 320));
         view.Arrange(new Rect(0, 0, 1700, 320));
         view.UpdateLayout();
-        var capture = new RenderTargetBitmap(1700, 320, 96, 96, PixelFormats.Pbgra32);
-        capture.Render(view);
-        var encoder = new PngBitmapEncoder();
-        encoder.Frames.Add(BitmapFrame.Create(capture));
-        var directory = Path.Combine(repositoryRoot, "tests", "mcp-e2e", ".tmp", "pr45");
-        Directory.CreateDirectory(directory);
-        var imagePath = Path.Combine(directory, "manager-placement.png");
-        using (var output = File.Create(imagePath))
-            encoder.Save(output);
-        Console.WriteLine("MANAGER EVIDENCE: " + imagePath);
+        try
+        {
+            var capture = new RenderTargetBitmap(1700, 320, 96, 96, PixelFormats.Pbgra32);
+            capture.Render(view);
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(capture));
+            var directory = Path.Combine(repositoryRoot, "tests", "mcp-e2e", ".tmp", "pr45");
+            Directory.CreateDirectory(directory);
+            var imagePath = Path.Combine(directory, "manager-placement.png");
+            using (var output = File.Create(imagePath))
+                encoder.Save(output);
+            Console.WriteLine("MANAGER EVIDENCE: " + imagePath);
+        }
+        catch (PlatformNotSupportedException error)
+        {
+            Console.WriteLine("SKIP: manager-placement evidence capture is unavailable on the portable host: " + error.Message);
+        }
         CheckSupport.Arrange(view);
         manager.ToggleBulletPlacementCommand.Execute(b);
         CheckSupport.Pump();

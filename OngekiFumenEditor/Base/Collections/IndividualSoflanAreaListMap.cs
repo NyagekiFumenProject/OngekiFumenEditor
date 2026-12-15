@@ -2,6 +2,7 @@
 using OngekiFumenEditor.Base.Collections.Base;
 using OngekiFumenEditor.Base.OngekiObjects;
 using OngekiFumenEditor.Modules.FumenSoflanGroupListViewer.Models;
+using OngekiFumenEditor.Utils;
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -14,7 +15,7 @@ using System.Threading.Tasks;
 
 namespace OngekiFumenEditor.Base.Collections
 {
-    public class IndividualSoflanAreaListMap : PropertyChangedBase, IReadOnlyDictionary<int, IndividualSoflanAreaList>
+    public class IndividualSoflanAreaListMap : CommonPropertyChangedBase, IReadOnlyDictionary<int, IndividualSoflanAreaList>
     {
         private IntervalTreeWrapper<TGrid, IndividualSoflanArea> cacheTree = new(
             x => new() { Min = x.TGrid, Max = x.EndIndicator.TGrid },

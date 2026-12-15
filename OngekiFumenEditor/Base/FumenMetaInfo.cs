@@ -6,9 +6,9 @@ using System.ComponentModel;
 
 namespace OngekiFumenEditor.Base
 {
-    public class FumenMetaInfo : PropertyChangedBase
+    public class FumenMetaInfo : CommonPropertyChangedBase
     {
-        public class BpmDef : PropertyChangedBase
+        public class BpmDef : CommonPropertyChangedBase
         {
             private double first = 240;
             public double First

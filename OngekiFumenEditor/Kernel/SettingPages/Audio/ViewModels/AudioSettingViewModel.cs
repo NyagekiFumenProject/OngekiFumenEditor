@@ -11,7 +11,7 @@ using System.Collections.Generic;
 using System.ComponentModel.Composition;
 using System.IO;
 using System.Linq;
-using System.Windows.Forms;
+using System.Windows;
 
 namespace OngekiFumenEditor.Kernel.SettingPages.Audio.ViewModels
 {
@@ -75,12 +75,9 @@ namespace OngekiFumenEditor.Kernel.SettingPages.Audio.ViewModels
 
         public void OnSoundFolderPathButtonClick()
         {
-            using var openFolderDialog = new FolderBrowserDialog();
-            openFolderDialog.ShowNewFolderButton = true;
-            openFolderDialog.SelectedPath = Path.GetFullPath(Setting.SoundFolderPath);
-            if (openFolderDialog.ShowDialog() == DialogResult.OK)
+            var initialDirectory = Path.GetFullPath(Setting.SoundFolderPath);
+            if (FileDialogHelper.OpenDirectory(Resources.SoundFolderPath, out var folderPath, initialDirectory))
             {
-                var folderPath = openFolderDialog.SelectedPath;
                 if (!Directory.Exists(folderPath))
                 {
                     MessageBox.Show(Resources.ErrorSoundFolderIsEmptyFile);

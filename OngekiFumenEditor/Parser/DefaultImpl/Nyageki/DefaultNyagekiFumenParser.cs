@@ -1,4 +1,5 @@
 using OngekiFumenEditor.Base;
+using OngekiFumenEditor.Utils;
 using System;
 using System.Collections.Generic;
 using System.ComponentModel.Composition;
@@ -33,6 +34,7 @@ namespace OngekiFumenEditor.Parser.DefaultImpl.Nyageki
 
             var fumen = new OngekiFumen();
 
+            using var suppressionScope = CommonPropertyChangedBase.SuppressUIThreadMarshaling();
             var lineCount = 0;
             while (true)
             {

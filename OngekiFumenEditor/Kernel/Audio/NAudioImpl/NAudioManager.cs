@@ -1,5 +1,4 @@
 using Caliburn.Micro;
-using ControlzEx.Standard;
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
 using NAudio.Wave.SampleProviders;
@@ -114,7 +113,7 @@ namespace OngekiFumenEditor.Kernel.Audio.NAudioImpl
                 {
                     AudioOutputType.Asio => new AsioOut() { AutoStop = false },
                     AudioOutputType.Wasapi => new WasapiOut(AudioClientShareMode.Shared, 0),
-                    AudioOutputType.WaveOut or _ => new WaveOut() { DesiredLatency = 100 },
+                    AudioOutputType.WaveOut or _ => new WaveOutEvent() { DesiredLatency = 100 },
                 };
             }
             catch (Exception e)

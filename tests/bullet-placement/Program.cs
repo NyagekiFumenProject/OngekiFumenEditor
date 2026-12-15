@@ -39,10 +39,6 @@ internal static class Program
                 var theme = IoC.Get<IThemeManager>().Themes.First(x => x.GetType().Name.Contains("Dark"));
                 foreach (var uri in theme.ApplicationResources.Concat(theme.MainWindowResources))
                     Application.Current.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = uri });
-                Application.Current.Resources.MergedDictionaries.Add(new ResourceDictionary {
-                    Source = new Uri("pack://application:,,,/MahApps.Metro;component/Styles/Controls.xaml") });
-                Application.Current.Resources.MergedDictionaries.Add(new ResourceDictionary {
-                    Source = new Uri("pack://application:,,,/MahApps.Metro;component/Styles/Themes/Dark.Blue.xaml") });
                 void Check(bool condition, string label)
                 {
                     if (!condition)

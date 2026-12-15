@@ -296,7 +296,7 @@
                         cal:Message.Attach="[Event MouseLeftButtonDown]=[OpenShowNewVersionDialog($executioncontext)]"
                         Cursor="Hand"
                         FontWeight="Bold"
-                        Foreground="{StaticResource MahApps.Brushes.Highlight}"
+                        Foreground="{StaticResource HighlightTextBrush}"
                         Visibility="{Binding ProgramUpdater.HasNewVersion, Converter={StaticResource BoolToVisibilityConverter}}">
                         <TextBlock.Text>
                             <MultiBinding Converter="{StaticResource LocalizeConverter}">

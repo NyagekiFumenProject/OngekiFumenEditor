@@ -2,7 +2,6 @@ using System;
 using System.ComponentModel.Composition;
 using System.Linq;
 using System.Threading.Tasks;
-using System.Windows.Forms.VisualStyles;
 using System.Windows.Input;
 using Caliburn.Micro;
 using Gemini.Framework.Commands;

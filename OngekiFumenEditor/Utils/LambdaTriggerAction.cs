@@ -1,6 +1,5 @@
 using System;
 using System.Windows;
-using System.Windows.Forms;
 using Microsoft.Xaml.Behaviors;
 
 namespace OngekiFumenEditor.Utils;

@@ -18,7 +18,7 @@ using System.Runtime.CompilerServices;
 
 namespace OngekiFumenEditor.Base
 {
-    public class OngekiFumen : PropertyChangedBase
+    public class OngekiFumen : CommonPropertyChangedBase
     {
         private FumenMetaInfo metaInfo = new FumenMetaInfo();
         public FumenMetaInfo MetaInfo

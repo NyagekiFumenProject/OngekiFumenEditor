@@ -13,7 +13,6 @@
     <Reference Include="../../OngekiFumenEditor/bin/Debug/$(TargetFramework)/Caliburn.Micro.Platform.Core.dll" />
     <Reference Include="../../OngekiFumenEditor/bin/Debug/$(TargetFramework)/Caliburn.Micro.Platform.dll" />
     <Reference Include="../../OngekiFumenEditor/bin/Debug/$(TargetFramework)/Gemini.dll" />
-    <Reference Include="../../OngekiFumenEditor/bin/Debug/$(TargetFramework)/MahApps.Metro.dll" />
     <Reference Include="../../OngekiFumenEditor/bin/Debug/$(TargetFramework)/AvalonDock.dll" />
     <Reference Include="../../OngekiFumenEditor/bin/Debug/$(TargetFramework)/SkiaSharp.dll" />
     <Reference Include="../../OngekiFumenEditor/bin/Debug/$(TargetFramework)/AvalonDock.Themes.VS2013.dll" />

@@ -160,3 +160,100 @@ LibreWPF preview.69 的 `ManagedPortable` 在 Windows 上默认走 SDK 原生 WP
    Glow 边框、窗口过渡未实现；窗口拖动/缩放由便携宿主 caption/border 处理。
 4. **仍存在的原生组件**：`PresentationNative_cor3.dll` 仍从应用本地包加载；窗口文字/图像仍由
    ProGPU 的 WPF 重放渲染，和 MIL 存在轻微抗锯齿/缩放差异。
+
+## 2026-12-16：preview.69 已知问题整改与严格验证
+
+> 分支：`libreWPF`；上接 2026-12-15 方法 2.2 提交（`dbb07112`）。本轮逐项处理上述 4 类已知问题。
+
+### 4.1 解析/加载延迟
+
+- 根因确认：`ProGpuWpfWindowHost.RunPortableNativeLoop` 空闲时 `Thread.Sleep(16ms)` 阻塞 UI 线程；
+  解析期间每个模型属性通知都经 `CommonPropertyChangedBase` → Caliburn `OnUIThread` → 同步
+  `Dispatcher.Invoke` 回到 UI 线程，单次最多等待 16ms，`editor.open_fast` 实测 22–41s。
+- 修复：`CommonPropertyChangedBase` 新增 `AsyncLocal` 作用域的 `SuppressUIThreadMarshaling()`，
+  仅包裹尚未绑定 UI 的解析构建期（`DefaultOngekiFumenParser` 的 `Task.Run` 内、`.nyageki` 的
+  `DeserializeAsync` 全程），作用域内属性通知在当前线程同步派发，保持模型内部监听器顺序；
+  `OngekiFumen`、`FumenMetaInfo`/`BpmDef`、`RangeValue`、`IndividualSoflanAreaListMap` 改继承
+  `CommonPropertyChangedBase`，复用通知参数缓存。
+- 验证（Release，后台启动并最小化后）：`open_fast` 1216ms、`open_proj` 493ms、二次 `open_fast` 5847ms；
+  独立一次 `open_fast` 1190ms（整改前 22–41s）。打开 `seed.ogkr` 后数量与基线一致：
+  `LaneCount=282 / Tap=1004 / Hold=98 / Bell=69 / Bullet=550 / Bpm=2 / Soflan=53`。
+
+### 4.2 便携窗口非客户区
+
+- `PortableWindow` 在 ProGPU 宿主 HWND 上安装 `comctl32` 子类钩子：`WM_NCCALCSIZE` 返回 0，使
+  client 区域等于窗口外框（消除 Windows 7px 不可见 resize 边框）；`WM_NCHITTEST` 仅在 Normal 且可
+  缩放时把外缘 7px 映射为 `HTLEFT/HTRIGHT/HTTOP/HTBOTTOM/HT*CORNER`；Loaded 后一次性
+  `ReconcileNaturalOuterBounds` 让 `Width/Height` 表示外框尺寸。
+- 验证（100% DPI=96；窗口外框 1000x800）：`GetWindowRect=(460,190)-(1460,990)`、
+  `GetClientRect=1000x800`、client 原点=(460,190)；命中测试 left=10/right=11/top=12/bottom=15/
+  tl=13/br=17、center=1、title=1。400x400 配置窗口在最大化时外框
+  `0,0 1920x1032`（工作区），双击还原后回到 `80,40 1600x920`。
+
+### 4.3 MahApps 行为
+
+- 标题栏：`OnTitleBarMouseLeftButtonDown` 在按钮外处理双击最大化/还原（`ClickCount` 或双击时间 +
+  屏幕位移阈值，兼容便携宿主延迟投递），单击拖动调用 `DragMove()`；`OnTitleBarMouseRightButtonUp`
+  与 `OnTitleIconMouseLeftButtonDown` 通过 `GetSystemMenu`/`TrackPopupMenuEx`/`PostMessage(WM_SYSCOMMAND)`
+  在物理屏幕坐标打开原生系统菜单。真实鼠标脚本验证：双击最大化 `0,0 1920x1032`、再双击还原
+  `80,40 1600x920`；右键标题栏与左键标题图标均创建可见 `#32768` 菜单，Esc 后消失。
+- `SaveWindowPosition`：新增 `PortableWindowPlacementStore`，按窗口类型把普通态外框
+  (`Left/Top/Width/Height`) 与 `IsMaximized` 持久化到
+  `%LOCALAPPDATA%/OngekiFumenEditor/portable-window-placements.txt`（原子替换、有限数值校验）。
+  Splash 验证：预置 `300|200|1000|700` 启动复原；拖改 `350,220 1100x720` 后关闭写回并在重启后
+  精确复原，client=outer。
+- SplashScreen：恢复 `WindowTitleBrush=Transparent`、`GlowBrush=Black`、`Background` 动态资源；
+  `NoResize` 触发隐藏最小化/最大化按钮、关闭按钮保持可见；1000x700 PrintWindow 截图为 2px 黑色
+  Glow 边框 + `#EEEEF2` 背景，标题文字/按钮位置与基线一致。
+- Glow/过渡：模板 `GlowBorder` 使用 `GlowBrush`，非激活时切换 `NonActiveGlowBrush`；`WindowBorder`
+  激活/非激活边框色与 LightTheme 差异仅 1 级；`WindowTransitionsEnabled` 保留兼容；现有窗口未使用
+  MahApps 内容过渡，移除后行为等价。Splash Glow 与主窗边框截图已复测。
+
+### 4.4 原生依赖与清理
+
+- `PresentationNative_cor3.dll` 追踪：加载路径为共享框架
+  `C:\Program Files\dotnet\shared\Microsoft.WindowsDesktop.App\10.0.12\PresentationNative_cor3.dll`，
+  应用目录无本地副本；来源是 LibreWPF 托管 WPF 程序集（WindowsBase/PresentationCore/
+  PresentationFramework/UIAutomationTypes）的 `OSVersionHelper` 静态构造函数在 Windows 上 P/Invoke
+  OS 版本查询函数（`src/Microsoft.DotNet.Wpf/src/Shared/System/Windows/Interop/OSVersionHelper.cs`）。
+  渲染路径不依赖它（`wpfgfx_cor3.dll` 未加载，ProGPU/Silk.NET 已加载）；在 preview.69 中无法由应用层
+  消除，已隔离为共享框架依赖，待上游将 OS 版本检测改为托管实现。
+- MahApps/ControlzEx 清理：Gemini 移除 `MahApps.Metro` 包引用；`App.xaml` 移除 `Light.Blue.xaml`
+  主题合并并以 `HighlightTextBrush=#FF00589F`（实测原 `MahApps.Brushes.Highlight`）替代；
+  `AppBootstrapper` 的 MahApps `Application.Invoke` 扩展改为 `Dispatcher.Invoke`；
+  `WindowCommands.xaml` 移除 MahApps `WindowButtonCommands`；清理 `NAudioManager`、
+  `FumenVisualEditorViewModel.Drawing`、`SelectionFilterView.xaml.cs`、`AppBootstrapper` 等残留 using，
+  并同步清理 `tests/bullet-placement` 的 MahApps 资源与引用。输出目录与 `.deps.json` 已无
+  `MahApps.Metro.dll`/`ControlzEx.dll`。
+- WinForms 清理：`FileDialogHelper.OpenDirectory` 改用 `Microsoft.Win32.OpenFolderDialog`（支持标题与
+  初始目录）；音频/日志/程序设置三个目录选择按钮统一走该 helper；删除 `BatchModeSubmodeCommandHandler`、
+  `SelectionArea`、`LambdaTriggerAction`、`SplashScreenViewModel` 的未使用 WinForms using。NAudio
+  默认输出由 `WaveOut` 改为 `NAudio.WinMM` 的 `WaveOutEvent`，通过 `ExcludeAssets="all"` 排除
+  `NAudio.WinForms`；SharpVectors 改为显式引用 WPF 程序集，输出不再包含依赖 WinForms 的
+  `SharpVectors.Rendering.Gdi.dll`。运行期模块检查不再加载 `System.Windows.Forms`、`NAudio.WinForms`、
+  `SharpVectors.Rendering.Gdi`。独立 LibreWPF 探针验证 `OpenFolderDialog` 在便携宿主下弹出原生
+  `#32770` 对话框并可正常取消（退出码 0）。
+- 标题图标/文字光栅化：确认 `logo32.ico` 同时含 32x32 DIB 与 256x256 PNG；原生 WPF 选择 32x32，
+  LibreWPF.Transport 的 `IconBitmapDecoder.CompareDirectoryEntries` 降序选择 256x256，导致标题图标
+  明显变清/变形。现从 `logo32.ico` 第一帧提取 32x32 RGBA 为 `Resources/Icons/logo32.png` 并作为
+  WPF Resource，`AppBootstrapper` 改用它。标题文字暗像素 bbox 基线/现版均为 `(40,10)-(168,22)`；
+  残余为原生 WPF 的 ClearType 彩色子像素对 ProGPU 灰度抗锯齿。
+- 额外兼容修复：`FumenBulletPalleteListViewerView.xaml` 移除 3 处 `TextDecorations="Baseline"`——
+  LibreWPF portable 文本集成对非零 decorations 会抛 `PlatformNotSupportedException`；同步适配测试
+  harness（`ThreadKeyboardState` 支持 PortableKeyboardDevice 的内部按键表、bullet-placement 跳过
+  仅 MIL 可用的 `RenderTargetBitmap` 证据截图、sixlabors-removal fixture 改用 `ImageUtils.EncodePng`/
+  SkiaSharp 编码，避开 portable encoder 仅支持 BMP 的限制）。
+
+### 最终验证
+
+- `dotnet build OngekiFumenEditor.sln -c Release`：0 error；主项目 Debug 0 error。
+- 最终 1600x920 截图 vs 原生 WPF 基线（激活态）：整体 changed=1.74%、d>24=0.96%、平均通道差 0.534；
+  标题栏 d>24=1.89%、按钮 d>24=0.88%、top-chrome d>24=2.50%、标题图标 d>24=0.11%（仅 59 像素变化，
+  整改前 56.22%）、编辑器区域 d>24=0.75%（含底部状态栏鼠标坐标文本差异）；边框激活
+  `#9A9EB8` vs `#9B9FB9`、非激活 `#CBCDDA` vs `#CCCEDB`（±1）。
+- 完整 MCP e2e：1237/1238（唯一失败为既有 `SoflanPatternMissingForIdleArea` 期望失配：
+  `ISF areas naming an undefined soflan group without holds are reported :: expected 2, got 1`）。
+- 回归 harness：`grid-placement` 262/262、`soflan-group-tree` 290/290、`hit-ranges` 几何通过、
+  `sixlabors-removal` 47/47；`bullet-placement` 进行到既有失配
+  `window deactivation does not cancel the batch placement session`（与迁移无关，a0aa4354 与测试
+  abf1bcf5 的既有不一致）。

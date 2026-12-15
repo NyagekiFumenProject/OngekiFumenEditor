@@ -236,7 +236,6 @@
                                         cal:Message.Attach="[Event MouseMove] = [Action OnMouseMoveAndDragNewBullet($executionContext)]; [Event MouseLeftButtonDown] = [Action OnMouseLeftButtonDown($executionContext)];"
                                         Cursor="Hand"
                                         Text="{markup:Translate [BulletPaletteCreateBullet]}"
-                                        TextDecorations="Baseline"
                                         ToolTip="{markup:Translate [DragToCreateBullet]}">
                                     </TextBlock>
                                     <TextBlock
@@ -245,7 +244,6 @@
                                         cal:Message.Attach="[Event MouseMove] = [Action OnMouseMoveAndDragNewBell($executionContext)]; [Event MouseLeftButtonDown] = [Action OnMouseLeftButtonDown($executionContext)];"
                                         Cursor="Hand"
                                         Text="{markup:Translate [BulletPaletteCreateBell]}"
-                                        TextDecorations="Baseline"
                                         ToolTip="{markup:Translate [DragToCreateBell]}">
                                     </TextBlock>
                                     <TextBlock
@@ -253,7 +251,6 @@
                                         VerticalAlignment="Center"
                                         cal:Message.Attach="[Event MouseLeftButtonDown] = [Action OnCopyNewBPL($executionContext)];"
                                         Text="{markup:Translate [ClonePallete]}"
-                                        TextDecorations="Baseline"
                                         ToolTip="{markup:Translate [ClickToClonePalette]}">
                                     </TextBlock>
                                 </StackPanel>

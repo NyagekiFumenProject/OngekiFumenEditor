@@ -1,5 +1,4 @@
 ﻿using Caliburn.Micro;
-using NAudio.Gui;
 using OngekiFumenEditor.Base;
 using OngekiFumenEditor.Base.OngekiObjects;
 using OngekiFumenEditor.Kernel.Graphics;

@@ -1,8 +1,6 @@
 using Caliburn.Micro;
-using ControlzEx.Standard;
 using Gemini.Framework;
 using Gemini.Modules.Toolbox;
-using NAudio.Gui;
 using NWaves.Utils;
 using OngekiFumenEditor.Base;
 using OngekiFumenEditor.Base.Collections;
