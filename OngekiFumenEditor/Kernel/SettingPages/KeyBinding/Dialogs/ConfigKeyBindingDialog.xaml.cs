@@ -1,5 +1,5 @@
 using Caliburn.Micro;
-using MahApps.Metro.Controls;
+using Gemini.Framework.Controls;
 using OngekiFumenEditor.Kernel.KeyBinding;
 using OngekiFumenEditor.Utils;
 using System;
@@ -23,7 +23,7 @@ namespace OngekiFumenEditor.Kernel.SettingPages.KeyBinding.Dialogs
     /// <summary>
     /// ConfigKeyBindingDialog.xaml 的交互逻辑
     /// </summary>
-    public partial class ConfigKeyBindingDialog : MetroWindow, INotifyPropertyChanged
+    public partial class ConfigKeyBindingDialog : PortableWindow, INotifyPropertyChanged
     {
         public KeyBindingDefinition Definition { get; }
 

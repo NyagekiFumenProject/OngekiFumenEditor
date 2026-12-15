@@ -1,4 +1,4 @@
-using MahApps.Metro.Controls;
+using Gemini.Framework.Controls;
 using OngekiFumenEditor.Utils;
 using System;
 using System.Collections.Generic;
@@ -20,7 +20,7 @@ namespace OngekiFumenEditor.UI.Dialogs
     /// <summary>
     /// ExceptionTermWindow.xaml 的交互逻辑
     /// </summary>
-    public partial class ExceptionTermWindow : MetroWindow
+    public partial class ExceptionTermWindow : PortableWindow
     {
         public string ExceptionMessage { get; init; }
         public string[] RescueFolderPaths { get; init; }

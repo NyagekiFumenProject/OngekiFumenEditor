@@ -1,4 +1,4 @@
-using MahApps.Metro.Controls;
+using Gemini.Framework.Controls;
 using OngekiFumenEditor.Utils;
 using System;
 using System.ComponentModel;
@@ -12,7 +12,7 @@ namespace OngekiFumenEditor.UI.Dialogs
     /// <summary>
     /// AboutWindow.xaml 的交互逻辑
     /// </summary>
-    public partial class AboutWindow : MetroWindow
+    public partial class AboutWindow : PortableWindow
     {
         public string CommitHash => ThisAssembly.GitCommitId[..7];
         public string Version => typeof(AppBootstrapper).Assembly.GetName().Version.ToString();

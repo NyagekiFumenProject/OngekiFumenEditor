@@ -1,8 +1,8 @@
-using MahApps.Metro.Controls;
+using Gemini.Framework.Controls;
 
 namespace OngekiFumenEditor.Kernel.RuntimeAutomation.Views
 {
-    public partial class McpScriptConfirmationDialogView : MetroWindow
+    public partial class McpScriptConfirmationDialogView : PortableWindow
     {
         public McpScriptConfirmationDialogView()
         {

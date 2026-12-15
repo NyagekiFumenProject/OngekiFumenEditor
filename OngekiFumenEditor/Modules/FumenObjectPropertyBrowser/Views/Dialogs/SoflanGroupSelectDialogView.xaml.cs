@@ -1,4 +1,4 @@
-using MahApps.Metro.Controls;
+using Gemini.Framework.Controls;
 using OngekiFumenEditor.Modules.FumenObjectPropertyBrowser.ViewModels.Dialogs;
 using System;
 using System.Windows;
@@ -7,7 +7,7 @@ using System.Windows.Threading;
 
 namespace OngekiFumenEditor.Modules.FumenObjectPropertyBrowser.Views.Dialogs
 {
-    public partial class SoflanGroupSelectDialogView : MetroWindow
+    public partial class SoflanGroupSelectDialogView : PortableWindow
     {
         public SoflanGroupSelectDialogView()
         {

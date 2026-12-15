@@ -1,4 +1,4 @@
-using MahApps.Metro.Controls;
+using Gemini.Framework.Controls;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -18,7 +18,7 @@ namespace OngekiFumenEditor.Kernel.ProgramUpdater.Dialogs.Views
     /// <summary>
     /// ShowNewVersionDialogView.xaml 的交互逻辑
     /// </summary>
-    public partial class ShowNewVersionDialogView : MetroWindow
+    public partial class ShowNewVersionDialogView : PortableWindow
     {
         public ShowNewVersionDialogView()
         {

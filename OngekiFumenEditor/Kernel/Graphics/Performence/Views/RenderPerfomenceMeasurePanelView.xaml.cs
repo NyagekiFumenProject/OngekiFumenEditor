@@ -1,8 +1,8 @@
-using MahApps.Metro.Controls;
+using Gemini.Framework.Controls;
 
 namespace OngekiFumenEditor.Kernel.Graphics.Performence.Views
 {
-    public partial class RenderPerfomenceMeasurePanelView : MetroWindow
+    public partial class RenderPerfomenceMeasurePanelView : PortableWindow
     {
         public RenderPerfomenceMeasurePanelView()
         {

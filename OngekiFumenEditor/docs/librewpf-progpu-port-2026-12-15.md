@@ -89,3 +89,74 @@
   跳过；应用运行不受影响，但无法通过反射列出这些内部类型。
 - WPF 树测试项目从 `net11.0-windows` 统一到 `net10.0-windows`；`global.json` 的 SDK 仍为
   `11.0.100`（SDK 11 可以构建 net10 目标，已验证）。
+
+## 方法 2.2：启用 ProGPU 便携窗口宿主并改用 WPF WindowChrome
+
+> 分支：`libreWPF`；基线提交：`ffa86c6d`。详见 `Avalonia/WPF-MIGRATION-SYNC.md` 2026-12-15 第二条记录。
+
+### 动机
+
+LibreWPF preview.69 的 `ManagedPortable` 在 Windows 上默认走 SDK 原生 WPF 路径（窗口/合成底层仍由系统
+`wpfgfx_cor3.dll` 提供）。要换成 ProGPU 渲染宿主，且保留 WPF 布局/绑定，需要：
+
+1. 在应用启动时显式注册 ProGPU 便携窗口宿主；
+2. 避开 MahApps `MetroWindow` 内 ControlzEx `WindowChromeBehavior` 的 Win32 HWND 依赖，按方法 2.2 改用
+   WPF 自带 `System.Windows.Shell.WindowChrome` 自定义 chrome。
+
+### 提交内容
+
+- `OngekiFumenEditor/Utils/LibreWpfPortableHostBootstrap.cs`：`[ModuleInitializer]` 在
+  `OperatingSystem.IsWindows() && LibreWpfRuntime.IsActive` 时调用
+  `ProGpuWpfNativeMediaServices.Initialize()`、`Application`/`Clipboard` 模块初始化，以及
+  `WpfPortableWindowActivation.TryRegisterPresentationFrameworkActivation()` /
+  `TryRegisterPresentationCoreClipboardService()`。
+- Gemini 子模块：
+  - 新增 `Framework/Controls/PortableWindow.cs`：`Window` 子类，提供
+    `ShowMinButton`/`ShowMaxRestoreButton`/`ShowCloseButton`/`IsCloseButtonEnabled`/`SaveWindowPosition`
+    依赖属性；模板按钮点击处理最小化/最大化还原/关闭。
+  - `Themes/Generic.xaml`：`PortableWindow` 默认样式与模板。使用
+    `shell:WindowChrome`（`CaptionHeight=30`、`ResizeBorderThickness=0`、`GlassFrameThickness=0`、
+    `UseAeroCaptionButtons=False`）与自绘标题栏（30x30 图标、`Segoe UI` 14 标题、46x30 的三个 caption
+    按钮，使用 `Segoe MDL2 Assets` 字形和 Gemini VS2013 主题画刷）；`IsActive=False` 时切换非激活画刷；
+    `NoResize`/`Show*Button`/`IsCloseButtonEnabled` 通过触发器联动。
+  - `Themes/VS2013/Controls/Window.xaml`：移除基于 MahApps `MetroWindow` 的 `MainWindowStyle`（保留兼容资源键）。
+  - `Modules/MainWindow/Views/MainWindowView.xaml`：根元素改为 `Gemini.Framework.Controls.PortableWindow`。
+- 主项目：23 个 `mah:MetroWindow` 窗口（XAML 与 code-behind）全部改为 `PortableWindow`；移除
+  `Style="{...MainWindowStyle}"`；`SplashScreenView` 移除 `WindowTitleBrush`/`GlowBrush` 属性。
+
+### 截图对比与校正
+
+以 `tests/mcp-e2e/.tmp/seed.ogkr` 在相同 1600x920 client 区域对比（`PrintWindow` 外框 1614x934 裁剪 7px
+非客户区）：
+
+| 区域 | 结果 |
+| --- | --- |
+| 整体布局、菜单/工具栏/标签条/编辑区边界 | 像素位置一致（蓝色条 y=106..107、画布起点 y=112） |
+| XGrid 竖线、TGrid 横线 | 位置一致（竖线 x=56,105,...；横线 y=180,181,394,395,...） |
+| 标题栏按钮 glyph | 逐像素一致（x 区间 1479..1488 / 1525..1534 / 1571..1580，y 范围一致） |
+| 标题文字 | 校正后暗像素 bbox 一致 `(40,10)-(168,22)`（初版 `(32,12)-(160,24)`，已通过 30x30 图标列宽与 `-2` 纵向位移修正） |
+| 背景/边框色 | 背景 `#EEEEF2` 一致；边框 `#9A9EB8` vs `#9B9FB9`（±1，ProGPU 边缘舍入） |
+| 残余差异 | ProGPU vs MIL 文字/图像光栅化：标题栏 2.81%、chrome 2.94%、编辑器 0.40%（含光标状态列差异）；30x30 标题图标颜色/采样略有差别 |
+
+### 验证结果
+
+- `dotnet build OngekiFumenEditor.sln -c Release`：0 error。
+- 便携宿主真实运行：加载 `ProGPU.Wpf` / `ProGPU.Backend` / `Silk.NET.GLFW` / `Silk.NET.WebGPU` 等模块，无
+  `wpfgfx_cor3.dll`；`EditorLoadingDialogView`（NoResize `PortableWindow`）模态显示关闭正常。
+- 完整 MCP e2e：1237/1238（唯一失败为既有 ISF 测试期望失配）。
+- 旧的 MahApps `MetroWindow` 仍被 `App.xaml` 主题资源与部分控件引用（保留 MahApps 包），本改动只替换窗口壳层。
+
+### 已知问题
+
+1. **解析/加载延迟**：preview.69 的 `ProGpuWpfWindowHost.RunPortableNativeLoop` 空闲时
+   `Thread.Sleep(16ms)` 阻塞 UI 线程。解析期间后台线程对每个属性通知调用
+   `CommonPropertyChangedBase`→Caliburn `OnUIThread`→同步 `Dispatcher.Invoke`，每次需等宿主下一次
+   16ms 轮询（栈见 `OngekiMovableObjectBase.set_XGrid` → `XamlPlatformProvider.OnUIThread`），
+   使 `editor.open_fast` 等解析路径耗时 ~22–41s。需 LibreWPF 宿主在 Dispatcher 有操作时即时唤醒
+   （替代固定 sleep），或改造解析期属性通知策略。
+2. **非客户区**：便携 `HiddenResizable` 窗口在 Windows 保留 7px 不可见 resize 边框；`GetWindowRect`
+   1600x920 对应 client 1586x906，`PrintWindow` 全窗截图四周为黑色。截图对比需按 client 区域裁剪。
+3. **未实现的 MahApps 行为**：`SaveWindowPosition` 仅保留属性未做持久化；标题栏双击最大化、系统菜单、
+   Glow 边框、窗口过渡未实现；窗口拖动/缩放由便携宿主 caption/border 处理。
+4. **仍存在的原生组件**：`PresentationNative_cor3.dll` 仍从应用本地包加载；窗口文字/图像仍由
+   ProGPU 的 WPF 重放渲染，和 MIL 存在轻微抗锯齿/缩放差异。
