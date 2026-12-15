@@ -1,8 +1,9 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="LibreWPF.Sdk/0.1.0-preview.69">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net11.0-windows</TargetFramework>
+    <TargetFramework>net10.0-windows</TargetFramework>
     <UseWPF>true</UseWPF>
+    <ProGpuWpfStbImageSharpVersion>2.30.16</ProGpuWpfStbImageSharpVersion>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>

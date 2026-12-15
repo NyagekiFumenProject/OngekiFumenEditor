@@ -277,7 +277,7 @@ namespace OngekiFumenEditor.Properties {
 
         [global::System.Configuration.UserScopedSettingAttribute()]
         [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
-        [global::System.Configuration.DefaultSettingValueAttribute("OpenGL")]
+        [global::System.Configuration.DefaultSettingValueAttribute("Skia")]
         public string DefaultRenderManagerImplementName {
             get {
                 return ((string)(this["DefaultRenderManagerImplementName"]));

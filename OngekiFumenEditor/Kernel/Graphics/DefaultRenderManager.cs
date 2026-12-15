@@ -25,7 +25,7 @@ namespace OngekiFumenEditor.Kernel.Graphics
 
         public IEnumerable<string> GetAvaliableRenderManagerImplNames()
         {
-            return implments.Select(x => x.Name);
+            return implments.Where(x => x.IsAvailable).Select(x => x.Name);
         }
 
         public IRenderManagerImpl GetCurrentRenderManagerImpl()
@@ -34,9 +34,14 @@ namespace OngekiFumenEditor.Kernel.Graphics
                 return currentImpl;
 
             var defaultName = Properties.ProgramSetting.Default.DefaultRenderManagerImplementName;
-            if (implments.FirstOrDefault(x => x.Name.Equals(defaultName, StringComparison.InvariantCultureIgnoreCase)) is IRenderManagerImpl impl)
-                return currentImpl = impl;
-            return currentImpl = implments.FirstOrDefault();
+            var preferred = implments.FirstOrDefault(x => x.Name.Equals(defaultName, StringComparison.InvariantCultureIgnoreCase));
+            if (preferred is { IsAvailable: true })
+                return currentImpl = preferred;
+
+            var fallback = implments.FirstOrDefault(x => x.IsAvailable) ?? implments.FirstOrDefault();
+            if (fallback is not null && preferred is not null && !preferred.IsAvailable)
+                Log.LogWarn($"Render manager '{preferred.Name}' is not available on this runtime; falling back to '{fallback.Name}'.");
+            return currentImpl = fallback;
         }
 
         public void SetRenderManagerImpl(string implName)

@@ -89,6 +89,7 @@ public partial class FumenVisualEditorViewModel : PersistedDocument, ISchedulabl
 
     private TaskCompletionSource renderInitializationTaskSource = new();
     private TaskCompletionSource renderFirstFrameTaskSource = new();
+    private bool renderLoopPrepared;
 
     private VisibleRect rectInDesignMode;
     public VisibleRect RectInDesignMode
@@ -275,6 +276,8 @@ public partial class FumenVisualEditorViewModel : PersistedDocument, ISchedulabl
 
         UpdateActualRenderInterval();
 
+        renderLoopPrepared = true;
+
         // 同一个 TCS 也会在 DisposeRenderLoop()（编辑器关闭/渲染循环拆除）里完成，
         // 两次 SetResult 会抛 InvalidOperationException，故这里必须幂等。
         renderInitializationTaskSource.TrySetResult();
@@ -282,6 +285,12 @@ public partial class FumenVisualEditorViewModel : PersistedDocument, ISchedulabl
 
     private void OnEditorLoop(IRenderContext context, TimeSpan ts)
     {
+        // RenderControl 可能在内容挂载后立即被渲染控件回调（布局/渲染 pass），
+        // 此时 PrepareRenderLoop 尚未完成（drawTargetOrder 等还没初始化）。
+        // 在就绪前跳过该帧，等 PrepareRenderLoop 完成后再参与渲染循环。
+        if (!renderLoopPrepared)
+            return;
+
         // 第一帧已进入渲染循环，编辑器加载流程据此判定「已就绪」。
         renderFirstFrameTaskSource.TrySetResult();
 
@@ -1133,6 +1142,7 @@ public partial class FumenVisualEditorViewModel : PersistedDocument, ISchedulabl
 
     private void DisposeRenderLoop()
     {
+        renderLoopPrepared = false;
         var context = RenderContext;
         if (context is not null)
         {

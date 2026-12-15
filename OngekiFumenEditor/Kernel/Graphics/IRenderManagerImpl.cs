@@ -15,6 +15,11 @@ namespace OngekiFumenEditor.Kernel.Graphics
         string Name { get; }
 
         /// <summary>
+        /// Whether this implementation can run on the current presentation runtime and host platform.
+        /// </summary>
+        bool IsAvailable { get; }
+
+        /// <summary>
         /// 等待渲染环境初始化完成
         /// </summary>
         /// <param name="cancellation"></param>

@@ -116,7 +116,9 @@ namespace OngekiFumenEditor.Modules.FumenVisualEditor.ViewModels.Dialogs
         {
             try
             {
-                await TryCloseAsync(true);
+                // 加载对话框不消费 ShowDialog 的返回值；传 null 让 Caliburn 直接调用 Window.Close()，
+                // 不依赖 DialogResult setter 对“当前是否模态显示”的宿主校验（不同渲染宿主行为可能不同）。
+                await TryCloseAsync(null);
             }
             catch (Exception e)
             {

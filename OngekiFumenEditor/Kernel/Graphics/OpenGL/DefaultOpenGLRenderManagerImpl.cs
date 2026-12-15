@@ -67,6 +67,11 @@ namespace OngekiFumenEditor.Kernel.Graphics.OpenGL
         /// <inheritdoc />
         public string Name { get; } = "OpenGL";
 
+        /// <summary>
+        /// The OpenGL manager depends on the Windows-only GLWpfControl/WGL interop host.
+        /// </summary>
+        public bool IsAvailable => !LibreWpfRuntime.IsActive;
+
         private void Initialize()
         {
             Log.LogInfo("OpenGL Drawing Manager initializing...");
@@ -149,9 +154,16 @@ namespace OngekiFumenEditor.Kernel.Graphics.OpenGL
             return initTaskSource.Task;
         }
 
+        private static void ThrowIfUnsupported()
+        {
+            if (LibreWpfRuntime.IsActive)
+                throw new PlatformNotSupportedException("The OpenGL render manager requires the Windows-only GLWpfControl/WGL interop host and is not available on LibreWPF.");
+        }
+
         /// <inheritdoc />
         public async Task InitializeRenderControl(FrameworkElement renderControl, CancellationToken cancellation = default)
         {
+            ThrowIfUnsupported();
             var glView = CheckRenderControl(renderControl);
             var renderCtx = (await GetOrCreateRenderContext(glView, cancellation)) as DefaultOpenGLRenderContext;
 
@@ -276,6 +288,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.OpenGL
         /// <inheritdoc />
         public FrameworkElement CreateRenderControl()
         {
+            ThrowIfUnsupported();
             var glControl = new GLWpfControl()
             {
 
@@ -331,6 +344,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.OpenGL
         /// <inheritdoc />
         public IOffscreenRenderContext CreateOffscreenToImage(OffscreenRenderOptions options)
         {
+            ThrowIfUnsupported();
             if (options is null)
                 throw new ArgumentNullException(nameof(options));
 

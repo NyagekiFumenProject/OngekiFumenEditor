@@ -41,6 +41,9 @@ namespace OngekiFumenEditor.Kernel.Graphics.Skia
         /// <inheritdoc />
         public string Name { get; } = "Skia";
 
+        /// <inheritdoc />
+        public bool IsAvailable => true;
+
         private void Initialize()
         {
             #region DPI watcher
@@ -105,6 +108,12 @@ namespace OngekiFumenEditor.Kernel.Graphics.Skia
         private void RefreshBackendType()
         {
             backendType = Enum.TryParse<RenderBackendType>(Properties.ProgramSetting.Default.SkiaRenderBackend, out var bt) ? bt : RenderBackendType.CPU;
+
+            if (LibreWpfRuntime.IsActive && backendType != RenderBackendType.CPU)
+            {
+                Log.LogWarn($"Skia render backend '{backendType}' needs Windows-only GPU interop and is unavailable on LibreWPF; falling back to CPU.");
+                backendType = RenderBackendType.CPU;
+            }
         }
 
         /// <inheritdoc />

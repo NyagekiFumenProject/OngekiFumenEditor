@@ -63,7 +63,7 @@
       <Value Profile="(Default)">0</Value>
     </Setting>
     <Setting Name="DefaultRenderManagerImplementName" Type="System.String" Scope="User">
-      <Value Profile="(Default)">OpenGL</Value>
+      <Value Profile="(Default)">Skia</Value>
     </Setting>
     <Setting Name="SkiaRenderBackend" Type="System.String" Scope="User">
       <Value Profile="(Default)">CPU</Value>

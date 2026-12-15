@@ -34,7 +34,7 @@ namespace OngekiFumenEditor.Kernel.SettingPages.Program.ViewModels
 
         public IEnumerable<string> AvaliableRenderManagerImplNames => IoC.Get<IRenderManager>().GetAvaliableRenderManagerImplNames();
 
-        public IEnumerable<string> AvaliableSkiaBackends => Enum.GetNames<RenderBackendType>();
+        public IEnumerable<string> AvaliableSkiaBackends => RenderBackendTypeSupport.GetAvailableNames();
 
         public IEnumerable<int> D3DRenderQueueFrameCountOptions { get; } = Enumerable.Range(2, 4);
 
@@ -135,7 +135,19 @@ namespace OngekiFumenEditor.Kernel.SettingPages.Program.ViewModels
         public ProgramSettingViewModel()
         {
             ProgramUpdater = IoC.Get<IProgramUpdater>();
+            NormalizeRenderSelection();
             Setting.PropertyChanged += SettingPropertyChanged;
+        }
+
+        private void NormalizeRenderSelection()
+        {
+            var renderManagers = IoC.Get<IRenderManager>().GetAvaliableRenderManagerImplNames().ToArray();
+            if (renderManagers.Length > 0 && !renderManagers.Contains(Setting.DefaultRenderManagerImplementName, StringComparer.OrdinalIgnoreCase))
+                Setting.DefaultRenderManagerImplementName = renderManagers[0];
+
+            var skiaBackends = RenderBackendTypeSupport.GetAvailableNames().ToArray();
+            if (skiaBackends.Length > 0 && !skiaBackends.Contains(Setting.SkiaRenderBackend, StringComparer.OrdinalIgnoreCase))
+                Setting.SkiaRenderBackend = skiaBackends[0];
         }
 
         private void SettingPropertyChanged(object sender, System.ComponentModel.PropertyChangedEventArgs e)
