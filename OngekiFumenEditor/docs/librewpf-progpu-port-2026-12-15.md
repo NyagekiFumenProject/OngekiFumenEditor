@@ -257,3 +257,211 @@ LibreWPF preview.69 的 `ManagedPortable` 在 Windows 上默认走 SDK 原生 WP
   `sixlabors-removal` 47/47；`bullet-placement` 进行到既有失配
   `window deactivation does not cancel the batch placement session`（与迁移无关，a0aa4354 与测试
   abf1bcf5 的既有不一致）。
+
+### 2026-12-16：UI 响应超过 1 秒与音频线程满载性能修复
+
+- 根因 1（UI 卡顿）：ProGPU preview.69 的 GPU 命中测试在合成场景变化后重建
+  `GpuHitTestDeviceIndex`；默认 `OrderedStages` 执行模式每次重建都会在 UI 线程同步编译全新的
+  ordered-hit-test 管线集（11 条管线，约 1.3s）。`SkiaRenderControlBase` 通过
+  `CompositionTarget.Rendering` 逐帧 `InvalidateVisual`，导致每次布局失效后的下一次命中测试都
+  重新编译管线；`SendMessageTimeout(WM_NULL)` 10 次采样中 9 次超过 5000ms，命中测试栈落在
+  `Compositor.TryCompileOrderedHitTestPipeline`，完整 MCP e2e 耗时 1786s。
+- 修复 1：`LibreWpfPortableHostBootstrap` 通过自定义 `WpfPortableWindowActivation` 宿主工厂
+  创建 `ProGpuWpfWindowHost`，把内部 `CompositorOptions.EnableGpuHitTesting` 设为 `false`，
+  恢复原生 WPF 托管视觉树命中测试；同时为未设置该变量的场景设置
+  `PROGPU_HIT_TEST_EXECUTION=single-pass`，让弹出窗口等剩余 GPU 命中测试宿主复用持久化管线缓存。
+- 根因 2（音频线程满载）：默认 `AudioOutputType=Wasapi` 的
+  `new WasapiOut(AudioClientShareMode.Shared, 0)` 使用事件同步且超时为 0，
+  `WasapiOut.PlayThread` 在 `WaitHandle.WaitMultiple` 中忙等，打开任意带音频的谱面后持续占满
+  1 个 CPU 核心（3s 采样 3109ms）。
+- 修复 2：`NAudioManager` 的 Wasapi 输出延迟改为 100ms（与 `WaveOutEvent.DesiredLatency` 一致）。
+- 验证：Release 0 error；后台最小化启动后把窗口移到屏幕外/边缘（不移动鼠标、不激活前台）打开
+  `seed.ogkr`，`open_fast=1212ms` 成功；`WM_NULL` 延迟 12 次采样最大 10.5ms、稳态 0.1–0.6ms
+  （修复前同场景 800ms–5s 超时）；应用内只读脚本确认主窗口中心 `InputHitTest` 命中
+  `SkiaRenderControl_CPU`，`ProGpuWpfDiagnostics.TryHitTestInputOwner` 返回 false；5s 进程 CPU
+  297ms（约单核 6%，全为 UI 线程），Wasapi 线程增量 0ms。测试实例已关闭。
+
+### 2026-12-16：修复菜单弹出缓慢与弹窗阴影发黑
+
+- 根因 1（菜单等待）：ProGPU preview.69 的原生弹窗宿主 `WpfPortableNativePopupHost` 会为每个弹出窗口单独创建
+  `CompositorOptions`，并强制 `EnableGpuHitTesting=true`。每个新弹窗首次指针命中都会重建 GPU 命中测试索引并在
+  UI 线程重新编译命中测试管线（`OrderedStages` 下为整套管线），因此点击菜单/子菜单展开时出现长时间停顿。
+- 根因 2（阴影发黑）：原生弹窗使用独立透明帧缓冲窗口，WPF `SystemDropShadowChrome` 的半透明阴影 alpha 被合成
+  为不透明黑色，表现为菜单四周的粗硬黑边（菜单阴影应为主窗口内容上的柔和半透明阴影）。
+- 修复：`LibreWpfPortableHostBootstrap` 在未显式设置环境变量时设置 `PROGPU_WPF_DISABLE_NATIVE_POPUPS=1`，改用
+  LibreWPF 支持的 owner-composited 弹窗回退路径。弹窗根视觉并入主宿主合成，主宿主已关闭 GPU 命中测试并走原生
+  WPF 托管命中测试，阴影随主合成按正常 alpha 混合。设置仅在用户未显式指定时生效，可通过环境变量覆盖。
+- 验证：临时 Release 输出目录构建 0 error；后台测试实例（不激活前台、不移动鼠标、窗口移至屏幕外）打开
+  `seed.ogkr` 成功（`open_fast=1193–1309ms`）；打开 File 菜单后 `ProGpuWpfDiagnostics.TryGetPortablePopupSnapshot`
+  返回 `OpenCount=1, VisibleCount=1, NativeWindowCount=0, NativeWindowGpuHitTestCount=0`，确认未创建原生弹窗宿主且
+  弹窗不再产生 GPU 命中测试管线；程序化 `WpfInputEventArgs` 命中 `Save All` 并出现高亮，点击 `Run garbage collector`
+  后 `MouseDown/MouseUp` 均被处理且菜单关闭；定时打开菜单期间 3.5s 延迟采样最大 31.2ms（周期约 15ms，无 >1s
+  停顿），复用弹窗重开耗时 1.3ms；截图中菜单阴影为柔和浅灰渐变，无黑边。测试实例已关闭，临时输出目录已清理。
+
+### 2026-12-16：修复 LibreWPF 编辑器持续渲染卡顿与菜单响应
+
+- 根因 1（持续渲染自排队）：LibreWPF 下 `SkiaRenderControlBase` 原先订阅
+  `CompositionTarget.Rendering` 并每帧 `InvalidateVisual`，在 ProGPU 便携宿主的 WPF 集成中形成
+  不断重新排队的 Render 优先级循环，使 Dispatcher 队列始终有高优先级工作。
+- 根因 2（默认刷新等待 250ms）：`WpfPortableWindowActivation` 默认渲染唤醒与更新滴答调用
+  `FlushWpfDispatcherOperations("Input","Render","ApplicationIdle")`；持续的 Render/Input 工作
+  使 `ApplicationIdle` 标记每帧超时（250ms），编辑器呈现掉到几帧/秒，菜单与 UI 交互随之卡顿。
+- 修复：`SkiaRenderControlBase` 在 LibreWPF 下不再订阅 `CompositionTarget.Rendering`，改为维护
+  可见渲染控件集合并暴露 `HasActivePortableRenderControls` / `NotifyPortableHostRenderTick`；
+  原生 WPF 路径不变。`LibreWpfPortableHostBootstrap` 新增自定义 `ContinuousRenderScheduler`
+  （仅当宿主可见、非最小化且存在可见 Skia 控件时保持待呈现请求）与
+  `BoundedDispatcherFlushBridge`：替换宿主 `UpdateTick` 与 `RenderWakeupRequested` 处理，在宿主
+  更新滴答中推进延迟输入、定时器状态与关闭检查，对可见控件执行失效后在 8ms 超时内以
+  `Background` 标记刷新 Dispatcher，不再等待 `ApplicationIdle`；渲染唤醒回调只推进计时器与关闭
+  检查，不再同步刷新。宿主隐藏/最小化时跳过控件失效，仅每 32 个滴答周期性刷新后台。
+- 验证：Release 0 error（68 个既有警告）；后台离屏测试实例打开 `fixture.nyagekiProj`，稳态
+  `PresentedFrameCount` 2.111s 增加 69（约 33fps，`SkippedFrameCount=0`）；`WM_NULL`
+  `SendMessageTimeout` 12 次采样多数 0.1–0.8ms、最大 16.1ms；10 个主菜单项程序化展开耗时
+  首次冷开 61.09ms、复用重开 0.63ms、其他菜单 4.81ms；最终窗口 `PrintWindow` 截图界面与编辑区
+  渲染完整。测试实例已停止，临时诊断字段与脚本已清理。
+
+### 2026-12-16：修复窗口列表首次打开与选项窗口打开/关闭长时间卡顿
+
+- 根因 1（窗口菜单首次打开约 2s 冻结）：ProGPU 在 Windows D3D12 自动选择 FXC 编译器。首次
+  绘制带 `DropShadowEffect` 的菜单弹窗时 `Compositor.ApplyAndDrawEffect` 走
+  `RenderOffscreen → GetVectorPipeline → DeviceCreateRenderPipeline`，在 UI 线程同步编译新的
+  矢量/效果管线；`dotnet-stack` 采样落在 `Silk.NET.WebGPU.WebGPU.DeviceCreateRenderPipeline`。
+  首次打开后管线进入缓存，后续菜单变快。
+- 修复 1（DXC）：主项目新增 `ProGPU.Backend.Dx12` 0.1.0-preview.69 引用，并显式设置
+  `RuntimeIdentifier=win-x64`（同时 `AppendRuntimeIdentifierToOutputPath=false` 保持既有
+  `bin/Release/net10.0-windows` 输出路径）；包目标替换为 DXC 版 `wgpu_native.dll` 并复制
+  `dxcompiler.dll`/`dxil.dll` 及其清单。因 preview.69 的 `ProGpuWpfWindowOptions` 尚未暴露
+  `Dx12CompilerOptions` 属性，`LibreWpfPortableHostBootstrap` 在任何设备创建前设置
+  `PROGPU_DX12_SHADER_COMPILER=dxc`（用户显式指定时保留其值）。
+- 根因 2（选项窗口打开/关闭数秒）：Windows 上 ProGPU 默认每个顶层宿主使用独立渲染设备与
+  `Compositor`，新窗口首帧需要重新编译文本/矢量/位图及效果管线；同时此前的
+  `ContinuousRenderScheduler` 以全局可见 Skia 控件判断持续渲染，导致不含 Skia 控件的模态选项
+  窗口宿主也持续 Present，关闭请求排队等待约 6.2s。另发现按宿主隔离后，模态加载对话框期间
+  主窗口宿主循环暂停，编辑器控件首帧必须显式请求，否则加载会话等待 30s 超时。
+- 修复 2（按宿主渲染隔离 + 共享设备）：
+  - `SkiaRenderControlBase` 在 LibreWPF 下以弱引用登记所有控件，通过
+    `Window.GetWindow` + `ProGpuWpfDiagnostics.TryGetWindowHost` 匹配所属 ProGPU 宿主；
+    `ContinuousRenderScheduler` 的持续渲染判断与 `NotifyPortableHostRenderTick` 仅作用于本宿主
+    控件，避免无 Skia 的对话框持续渲染。
+  - `LibreWpfPortableHostBootstrap` 为辅助窗口通过反射设置内部
+    `ProGpuWpfWindowOptions.SharedRenderDeviceOwner` 为主窗口宿主，复用主窗口的 D3D12 设备和
+    设备级管线缓存。
+  - `FumenVisualEditorViewModel.PrepareRenderLoop` 与 `RenderControl_Loaded` 在准备渲染循环/
+    启动渲染上下文后主动调用 `renderControl.InvalidateVisual()`，确保模态加载对话框期间首帧
+    也会在对话框宿主循环的泵送中执行，加载会话不再等待首帧超时。
+- 验证：`dotnet build OngekiFumenEditor.sln -c Release` 0 error（78 个既有警告）；正常输出包含
+  `dxcompiler.dll`、`dxil.dll` 与 DXC 版 `wgpu_native.dll`。后台离屏全新实例打开
+  `fixture.nyagekiProj`：`open_ms=1172`，日志 `InitializingRender→Ready` 约 56ms，无 30s
+  超时；未先打开任何菜单时首次 Options：窗口出现 234ms、`WM_CLOSE` 到窗口消失 94ms
+  （修复前 6262ms）、期间 `WM_NULL` ping 14–31ms；首次 Window 菜单 setter 36.19ms、随后 ping
+  最大 21.3ms（修复前首次 ping 1756.9ms）；主编辑区稳态约 34–46fps。测试实例已停止，临时脚本、
+  反编译/包缓存与中间输出目录已清理。
+
+### 2026-12-16：统一选项窗口为 PortableWindow 风格并修复标题栏按钮显隐
+
+- 问题：`Gemini.Modules.Settings.Views.SettingsView` 仍使用原生 `<Window>` 与
+  `WindowOptionsBehavior`（通过 Win32 `SetWindowLong` 去掉最小化/最大化与图标），在 LibreWPF
+  便携宿主中表现为黑色原生标题栏和默认窗口按钮，与主窗口及其他 `PortableWindow` 对话框风格不一致。
+- 修复：`SettingsView.xaml` 根元素改为 `mah:PortableWindow`，设置 `ShowMinButton="False"` 与
+  `ShowMaxRestoreButton="False"`，移除 `WindowOptionsBehavior`；`SettingsView.xaml.cs` 基类改为
+  `PortableWindow` 并从主窗口复制 `Icon`（`logo32`）。同时 `PortableWindow` 中
+  `ShowMinButton`/`ShowMaxRestoreButton`/`ShowCloseButton` 的模板 `DataTrigger` 在 LibreWPF 下未生效，
+  新增依赖属性变更回调与 `OnApplyTemplate`/`OnPropertyChanged` 中的 `UpdateCaptionButtons()`：
+  显式按 `ResizeMode==NoResize` 或对应属性切换 `PART_MinButton`/`PART_MaxRestoreButton`/
+  `PART_CloseButton` 的 `Visibility`；该修复也覆盖其他依赖这些属性隐藏按钮的对话框。
+- 验证：`dotnet build OngekiFumenEditor.sln -c Release` 0 error（78 个既有警告）；离屏测试实例
+  打开 `fixture.nyagekiProj` 后在运行时检查 Options 窗口：`ShowMinButton=false`、
+  `ShowMaxRestoreButton=false`、`ShowCloseButton=true`、`Icon!=null`，
+  `PART_MinButton`/`PART_MaxRestoreButton` 为 `Collapsed`、`PART_CloseButton` 为 `Visible`；
+  `PrintWindow` 截图显示浅色自定义标题栏、应用图标 + `Options` 标题 + 仅关闭按钮，与主窗口一致。
+  最终 Release 已重新启动（PID 33452，窗口 `(80,60)` `1600x920` 不抢焦点，打开
+  `fixture.nyagekiProj`，主编辑区约 35fps）。
+
+### 2026-12-16：LibreWPF/ProGPU 源码克隆接入 Dependences 并由主项目引用使用
+
+- 源码依赖：新增子模块 `Dependences/LibreWPF`（`progpu-rendering-port`，`3ca935d`）与
+  `Dependences/ProGPU`（LibreWPF 固定提交 `a37f235`）；`LibreWPF/external/ProGPU` 由
+  `scripts/build-librewpf-source.ps1` 维护为指向 `Dependences/ProGPU` 的目录联接，LibreWPF
+  各工程通过该路径及其 `ProGpuSourceRoot` 直接引用 ProGPU 源码。
+- 源码构建脚本：`scripts/build-librewpf-source.ps1` 使用 LibreWPF 选择的 .NET SDK 11 与
+  Visual Studio 完整 MSBuild（含 C++ x64 工具链）构建
+  - WindowsBase/PresentationCore（含 Windows x64 DirectWriteForwarder）、PresentationFramework/
+    ReachFramework、System.Windows.Presentation；
+  - PresentationUI（`OS=Unix` 便携路径）与 `PresentationFramework.Aero/Aero2/AeroLite/Classic/
+    Fluent/Luna/Royale`、`System.Windows.Controls.Ribbon`；
+  - `ProGPU.Wpf` 与 ProGPU 源码依赖（通过 `dotnet msbuild` 构建，避免嵌套 `global.json` 的 SDK
+    解析冲突）。
+  脚本将 22 个 WPF 与 14 个 ProGPU 托管程序集、`LibreWPF.FluentSymbols.ttf` 暂存到
+  `Dependences/LibreWPF/artifacts/progpu-wpf-managed` 与 `Dependences/ProGPU/artifacts/progpu-managed`，
+  并写入 `build.stamp` 供 MSBuild 增量判断。
+- 工程引用：新增 `scripts/LibreWpfSourceDependencies.props`，主项目与 `OngekiFumenEditor.CommandLine`、
+  `OngekiFumenEditor.Benchmark`、`tests/bullet-placement`、`tests/sixlabors-removal` 导入后统一
+  设置 `ProGpuWpfReferenceMode=LocalArtifacts`、源码产物根目录与源码输入目标；显式 `<Reference>`
+  覆盖完整 WPF 程序集清单（含 `System.Windows.Presentation`、全部主题与 Ribbon）及完整 ProGPU
+  托管闭包（含 `Backend.Dawn`/`Scene.Native`/`Text.Shaping`/`WinRT`）。`BuildLibreWpfSourceDependencies`
+  在 `PrepareForBuild` 前按源码时间戳增量调用构建脚本；`CopyLibreWpfSourceRuntimeAssets`、
+  `CopyLibreWpfNativeRuntimeAssets`、`CopyProGpuNativeRuntimeAssets` 在构建输出后复制源码 DLL、字体、
+  WPF/ProGPU 原生运行库。
+- 原生负载：`LibreWPF.Transport`（`ExcludeAssets=all`，仅取 `runtimes/win-x64/native`，含
+  `DirectWriteForwarder.dll` 所需的 `ijwhost.dll`/`vcruntime140_cor3.dll` 及
+  `PresentationNative_cor3.dll`/`wpfgfx_cor3.dll`/`PenImc_cor3.dll`/`D3DCompiler_47_cor3.dll`）与
+  `ProGPU.Backend.Native`（`ExcludeAssets=all`，仅取 `progpu_native*.dll`）固定使用
+  `0.1.0-preview.69`，与当前源码钉住的 DXC 清单（`schemaVersion=1`、
+  `lockSha256=9361a74f…`）一致；主项目保留 `ProGPU.Backend.Dx12 0.1.0-preview.69`。
+  preview.70 的 `wgpu-native-build.json` 为 `schemaVersion=2`、`lockSha256=3740ec19…`，会被当前
+  `ProGPU.Backend.WgpuDx12CompilerArtifact.Validate` 拒绝，故不使用。
+- 验证：
+  - `powershell -File scripts/build-librewpf-source.ps1 -Configuration Release` 成功暂存源码产物；
+  - `dotnet build OngekiFumenEditor.sln -c Release`、`-c Debug` 均 0 error；
+    `OngekiFumenEditor.Benchmark`、`tests/bullet-placement`、`tests/sixlabors-removal` 均 0 error；
+  - 主项目 Release 输出 36 个源码构建程序集与暂存目录 MD5 完全一致；输出包含
+    `DirectWriteForwarder.dll`、`ijwhost.dll`、`vcruntime140_cor3.dll`、`PresentationNative_cor3.dll`、
+    `wpfgfx_cor3.dll`、`PenImc_cor3.dll`、`D3DCompiler_47_cor3.dll`、`progpu_native*.dll`、
+    `dxcompiler.dll`、`dxil.dll`、`wgpu_native.dll` 及 `LibreWPF/Fonts/LibreWPF.FluentSymbols.ttf`；
+    `wgpu-native-build.json` schema/hash 与源码常量一致（`b2f5c990…`）；
+  - 后台最小化启动 Release 实例 8 秒后 `HasExited=False`、`Responding=True`、标题
+    `Ongeki Fumen Editor`；进程加载模块路径均来自 `bin/Release/net10.0-windows`，其中
+    `ProGPU.Wpf.dll` 为 `0.1.0-preview.70+3ca935d59e242ee7d0ad7969d3b58d3f117cfe3f`，
+    `PresentationFramework/PresentationCore/WindowsBase` 为 `11.0.0-dev`。测试实例随后停止。
+
+### 2026-12-16：LibreWPF/跨平台下启用 OpenGL 渲染后端
+
+- OpenGL 渲染管理器：`DefaultOpenGLRenderManagerImpl`/`DefaultOpenGLRenderContext` 此前绑定
+  Windows 专用 `GLWpfControl`（`D3DImage`/`WGL_NV_DX_interop`）并在 `LibreWpfRuntime.IsActive`
+  时直接禁用。现重命名为通用 `FrameworkElement` 渲染控件接口：原生 Windows WPF
+  （`#if WINDOWS && !LibreWpfRuntime.IsActive`）继续使用 `GLWpfControl`，LibreWPF 与其他平台
+  使用新增 `PortableOpenGLRenderControl`；`IsAvailable` 在 Windows 为 true、其他平台为
+  `LibreWpfRuntime.IsActive`，移除 LibreWPF 下的管理器/离屏禁用检查，WGL 扩展查询限制在
+  `#if WINDOWS`。
+- 便携 OpenGL 控件：`PortableOpenGLRenderControl` 在 Windows (`#if WINDOWS`) 创建隐藏 Win32
+  窗口，经 WGL 创建 4.5 Core（或兼容设置下 3.3 Compatibility，尝试失败回退 legacy 上下文），
+  显式加载 `OpenGL.GL`、`OpenGL4.GL`（现有字形渲染器使用）和 `Wgl` 绑定；非 Windows 使用
+  OpenTK `NativeWindow` 离屏窗口 + `GLFWBindingsContext`。多控件共享 GL 上下文；渲染用私有
+  FBO（RGBA8 颜色纹理、Depth24Stencil8，按 `MsaaSampleCount` 使用多重采样 Renderbuffer 并
+  `BlitFramebuffer` 解析），每帧 `glReadPixels(BGRA)` 到 `WriteableBitmap(Bgr32)` 后作 Y 翻转
+  绘制；尺寸/DPI 变化重建渲染目标，`Unloaded` 释放 GL 资源。`Initialize`/`LoadImageFromStream`/
+  `PresentDrawCommandList` 前确保上下文为当前。
+- 宿主持续渲染：新增 `PortableRenderControlRegistry`（弱引用登记、按 `Window.GetWindow` +
+  `ProGpuWpfDiagnostics.TryGetWindowHost` 匹配宿主），`SkiaRenderControlBase` 与
+  `PortableOpenGLRenderControl` 均注册其中；LibreWPF 宿主更新滴答根据注册表判断持续渲染并只
+  失效当前宿主可见控件，原生 WPF 仍走 `CompositionTarget.Rendering`。
+- Skia OpenGL 后端：`RenderBackendTypeSupport` 按平台 `#if WINDOWS` 判断——Windows 上 LibreWPF
+  仅禁用依赖 `D3DImage`/HWND 的 DirectX/DirectX12，CPU/OpenGL 可用；非 Windows 返回 CPU/OpenGL。
+  `DefaultSkiaDrawingManagerImpl.RefreshBackendType` 改用 `RenderBackendTypeSupport.IsAvailable`
+  按可用性回退 CPU；`SkiaRenderControl_OpenGL` 在每次 `OnRender` 调用 `oglContext.MakeCurrent()`，
+  避免与其他 WGL 上下文交叉后 GL 调用丢失上下文。`OpenGLDrawCommandListReplay` 增加 `initialized`
+  标志，初始化失败时 `Dispose()` 回滚静态字段并允许后续重试，避免半初始化 NRE。
+- 验证：`dotnet build OngekiFumenEditor.sln -c Release --no-restore` 0 error（68 个既有警告）。
+  Debug 构建后台离屏（`-10000,-10000`，`ShowWindow(SW_SHOWNOACTIVATE)`，不抢焦点）打开带音频
+  的 `fixture.nyagekiProj`，均到达 `Editor loading session finished: Ready` 且 `PrintWindow`
+  截图正常：
+  - OpenGL 管理器（4.5 Core，MSAA 0）：日志 `Prepare OpenGL version : 4.5`，首帧就绪约 0.3s；
+  - OpenGL 管理器 MSAA 4：`OpenGLContext.Samples: 4`，渲染正常；
+  - `GraphicsCompatability=true`：请求 3.3 Compatibility，驱动返回 4.6 兼容上下文，渲染正常；
+  - Skia `SkiaRenderBackend=OpenGL`：日志 `Skia Drawing Manager initialized successfully,
+    backendType:OpenGL`，未回落 CPU，纹理创建与截图正常；
+  - Release 构建 OpenGL 管理器再次冒烟：`OpenGL Drawing Manager initializing...` →
+    `initialized successfully` → `Editor loading session finished: Ready`，离屏 1600x920
+    `PrintWindow` 画面正常。
+  默认输出 `config.json` 已恢复 `Skia`/`CPU`；非 Windows 分支（OpenTK `NativeWindow`/GLFW）
+  未在 Windows 主机运行验证。

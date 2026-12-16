@@ -109,9 +109,9 @@ namespace OngekiFumenEditor.Kernel.Graphics.Skia
         {
             backendType = Enum.TryParse<RenderBackendType>(Properties.ProgramSetting.Default.SkiaRenderBackend, out var bt) ? bt : RenderBackendType.CPU;
 
-            if (LibreWpfRuntime.IsActive && backendType != RenderBackendType.CPU)
+            if (!RenderBackendTypeSupport.IsAvailable(backendType))
             {
-                Log.LogWarn($"Skia render backend '{backendType}' needs Windows-only GPU interop and is unavailable on LibreWPF; falling back to CPU.");
+                Log.LogWarn($"Skia render backend '{backendType}' is unavailable on this runtime/platform; falling back to CPU.");
                 backendType = RenderBackendType.CPU;
             }
         }

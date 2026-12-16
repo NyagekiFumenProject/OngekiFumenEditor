@@ -8,6 +8,7 @@ using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Media.Imaging;
 using System.Windows.Media;
+using System.Windows.Media.ProGPU;
 using System.Windows;
 using OngekiFumenEditor.Kernel.Graphics.Skia;
 using OngekiFumenEditor.Utils;
@@ -24,9 +25,16 @@ namespace OngekiFumenEditor.Kernel.Graphics.Skia.RenderControls
         {
             designMode = DesignerProperties.GetIsInDesignMode(this);
 
+            if (LibreWpfRuntime.IsActive)
+                PortableRenderControlRegistry.Register(this);
+
             IsVisibleChanged += delegate (object _, DependencyPropertyChangedEventArgs args)
             {
-                if ((bool)args.NewValue)
+                if (LibreWpfRuntime.IsActive)
+                    return;
+
+                var isVisible = (bool)args.NewValue;
+                if (isVisible)
                 {
                     CompositionTarget.Rendering += OnCompTargetRender;
                 }
@@ -36,6 +44,12 @@ namespace OngekiFumenEditor.Kernel.Graphics.Skia.RenderControls
                 }
             };
         }
+
+        internal static bool HasActivePortableRenderControls(ProGpuWpfWindowHost host)
+            => PortableRenderControlRegistry.HasActiveControl(host);
+
+        internal static void NotifyPortableHostRenderTick(ProGpuWpfWindowHost host)
+            => PortableRenderControlRegistry.NotifyHostRenderTick(host);
 
         private void OnCompTargetRender(object sender, EventArgs e)
         {

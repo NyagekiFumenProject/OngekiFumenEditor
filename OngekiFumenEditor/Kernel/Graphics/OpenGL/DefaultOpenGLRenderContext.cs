@@ -1,6 +1,5 @@
 using OngekiFumenEditor.Utils;
 using OpenTK.Graphics.OpenGL;
-using OpenTK.Wpf;
 using OngekiFumenEditor.Kernel.Graphics.DrawCommands;
 using OngekiFumenEditor.Kernel.Graphics.Performence;
 using System;
@@ -17,14 +16,14 @@ namespace OngekiFumenEditor.Kernel.Graphics.OpenGL
     internal sealed class DefaultOpenGLRenderContext : IRenderContext
     {
         private readonly DefaultOpenGLRenderManagerImpl manager;
-        private readonly GLWpfControl glView;
+        private readonly FrameworkElement renderControl;
         private bool isStart = false;
         private long prevRenderTimestamp;
 
-        public DefaultOpenGLRenderContext(DefaultOpenGLRenderManagerImpl manager, GLWpfControl glView)
+        public DefaultOpenGLRenderContext(DefaultOpenGLRenderManagerImpl manager, FrameworkElement renderControl)
         {
             this.manager = manager;
-            this.glView = glView;
+            this.renderControl = renderControl;
         }
 
         public bool IsInitialized { get; internal set; }
@@ -68,7 +67,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.OpenGL
             isStart = true;
 
             prevRenderTimestamp = 0;
-            glView.Render += GlView_Render;
+            manager.AddRenderHandler(renderControl, GlView_Render);
             manager.NotifyRenderContextStarted(this);
         }
 
@@ -78,7 +77,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.OpenGL
                 return;
             isStart = false;
 
-            glView.Render -= GlView_Render;
+            manager.RemoveRenderHandler(renderControl, GlView_Render);
             manager.NotifyRenderContextStopped(this);
         }
 

@@ -276,6 +276,10 @@ public partial class FumenVisualEditorViewModel : PersistedDocument, ISchedulabl
 
         renderLoopPrepared = true;
 
+        // 加载对话框是模态窗口，期间由对话框宿主的循环驱动 UI；主动失效一次，
+        // 确保准备完成后的首帧能在对话框关闭前执行（等待首帧的加载流程据此就绪）。
+        renderControl.InvalidateVisual();
+
         // 同一个 TCS 也会在 DisposeRenderLoop()（编辑器关闭/渲染循环拆除）里完成，
         // 两次 SetResult 会抛 InvalidOperationException，故这里必须幂等。
         renderInitializationTaskSource.TrySetResult();
@@ -1121,6 +1125,9 @@ public partial class FumenVisualEditorViewModel : PersistedDocument, ISchedulabl
             UpdateActualRenderInterval();
             RenderContext.OnRender += Render;
             RenderContext.StartRendering();
+            // 加载对话框模态期间主窗口宿主循环暂停，由对话框循环泵送 Dispatcher；
+            // 控件在加载完成前不会自动进入 WPF 渲染，需主动请求一次首帧。
+            renderControl.InvalidateVisual();
         }
         catch (Exception ex)
         {

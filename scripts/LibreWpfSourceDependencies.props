@@ -1,0 +1,80 @@
+<Project>
+    <!--
+      Shared LibreWPF/ProGPU source-artifact wiring for WPF-tree projects.
+      Import this file from the project body (after the SDK props import) so the
+      SDK's Package-mode package references are skipped and the source-built
+      assemblies under Dependences/ are referenced instead.
+    -->
+    <PropertyGroup>
+        <LibreWpfRepoRoot>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)..'))</LibreWpfRepoRoot>
+        <ProGpuWpfReferenceMode>LocalArtifacts</ProGpuWpfReferenceMode>
+        <ProGpuWpfManagedReferenceRoot>$([MSBuild]::NormalizeDirectory('$(LibreWpfRepoRoot)Dependences\LibreWPF\artifacts\progpu-wpf-managed'))</ProGpuWpfManagedReferenceRoot>
+        <ProGpuReferenceRoot>$([MSBuild]::NormalizeDirectory('$(LibreWpfRepoRoot)Dependences\ProGPU\artifacts\progpu-managed'))</ProGpuReferenceRoot>
+        <LibreWpfSourceRoot>$([MSBuild]::NormalizeDirectory('$(LibreWpfRepoRoot)Dependences\LibreWPF'))</LibreWpfSourceRoot>
+        <ProGpuSourceRoot>$([MSBuild]::NormalizeDirectory('$(LibreWpfRepoRoot)Dependences\ProGPU'))</ProGpuSourceRoot>
+        <BuildLibreWpfSourceDependencies Condition="'$(BuildLibreWpfSourceDependencies)' == ''">true</BuildLibreWpfSourceDependencies>
+    </PropertyGroup>
+
+    <!--
+      共享源码依赖模式不会像 Package 模式那样引入 ProGPU 包的托管程序集，
+      这里补齐 ProGPU/WPF 源码程序集需要的外部运行期包以及其原生负载。
+    -->
+    <ItemGroup>
+        <PackageReference Include="ProGPU.Backend.Native" Version="0.1.0-preview.69" ExcludeAssets="all" GeneratePathProperty="true" PrivateAssets="all" />
+        <PackageReference Include="LibreWPF.Transport" Version="0.1.0-preview.69" ExcludeAssets="all" GeneratePathProperty="true" PrivateAssets="all" />
+        <PackageReference Include="Silk.NET.GLFW" Version="2.23.0" />
+        <PackageReference Include="Silk.NET.Input.Glfw" Version="2.23.0" />
+        <PackageReference Include="Silk.NET.Windowing.Glfw" Version="2.23.0" />
+        <PackageReference Include="System.Diagnostics.EventLog" Version="10.0.11" />
+        <PackageReference Include="WebGPUSharp" Version="0.5.5" />
+    </ItemGroup>
+
+    <!--源码构建的 LibreWPF/ProGPU 托管程序集；首次构建前产物尚未生成时也会在 ResolveAssemblyReferences 前由目标产出-->
+    <ItemGroup>
+        <_LibreWpfManagedAssembly Include="WindowsBase;Microsoft.Win32.SystemEvents;System.Xaml;PresentationCore;PresentationFramework;PresentationUI;ReachFramework;System.Printing;UIAutomationTypes;UIAutomationProvider;System.Windows.Input.Manipulations;System.Windows.Primitives;System.Windows.Presentation;PresentationFramework.Aero;PresentationFramework.Aero2;PresentationFramework.AeroLite;PresentationFramework.Classic;PresentationFramework.Fluent;PresentationFramework.Luna;PresentationFramework.Royale;System.Windows.Controls.Ribbon" />
+        <Reference Include="@(_LibreWpfManagedAssembly)">
+            <HintPath>$(ProGpuWpfManagedReferenceRoot)%(Identity).dll</HintPath>
+            <Private>true</Private>
+        </Reference>
+        <_LibreProGpuManagedAssembly Include="ProGPU.Wpf;ProGPU.Wpf.Interop;ProGPU.Backend;ProGPU.Backend.Native;ProGPU.Backend.Dawn;ProGPU.DirectX;ProGPU.Scene;ProGPU.Scene.Native;ProGPU.Vector;ProGPU.Text;ProGPU.Text.Shaping;ProGPU.Compute;ProGPU.Transpiler;ProGPU.WinRT" />
+        <Reference Include="@(_LibreProGpuManagedAssembly)">
+            <HintPath>$(ProGpuReferenceRoot)%(Identity).dll</HintPath>
+            <Private>true</Private>
+        </Reference>
+        <_LibreWpfSourceInput Include="$(LibreWpfSourceRoot)src\**\*.cs;$(LibreWpfSourceRoot)src\**\*.xaml;$(LibreWpfSourceRoot)src\**\*.csproj;$(ProGpuSourceRoot)src\**\*.cs;$(ProGpuSourceRoot)src\**\*.csproj;$(LibreWpfRepoRoot)scripts\build-librewpf-source.ps1"
+                             Exclude="$(LibreWpfSourceRoot)artifacts\**;$(ProGpuSourceRoot)artifacts\**;$(LibreWpfSourceRoot)**\bin\**;$(LibreWpfSourceRoot)**\obj\**;$(ProGpuSourceRoot)**\bin\**;$(ProGpuSourceRoot)**\obj\**" />
+    </ItemGroup>
+
+    <Target Name="BuildLibreWpfSourceDependencies"
+            BeforeTargets="PrepareForBuild"
+            Condition="'$(BuildLibreWpfSourceDependencies)' != 'false' And '$(DesignTimeBuild)' != 'true' And '$(MSBuildProjectName)' == 'OngekiFumenEditor'"
+            Inputs="@(_LibreWpfSourceInput)"
+            Outputs="$(ProGpuWpfManagedReferenceRoot)build.stamp;$(ProGpuReferenceRoot)build.stamp">
+        <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(LibreWpfRepoRoot)scripts\build-librewpf-source.ps1&quot; -Configuration Release" />
+    </Target>
+
+    <Target Name="CopyLibreWpfSourceRuntimeAssets" AfterTargets="CopyFilesToOutputDirectory">
+        <ItemGroup>
+            <_LibreWpfSourceRuntimeDll Include="$(ProGpuWpfManagedReferenceRoot)*.dll" />
+            <_LibreProGpuSourceRuntimeDll Include="$(ProGpuReferenceRoot)*.dll" />
+            <_LibreWpfSourceFont Include="$(ProGpuWpfManagedReferenceRoot)LibreWPF\Fonts\*.ttf" />
+        </ItemGroup>
+        <Copy SourceFiles="@(_LibreWpfSourceRuntimeDll)" DestinationFolder="$(TargetDir)" SkipUnchangedFiles="true" Condition="'@(_LibreWpfSourceRuntimeDll)' != ''" />
+        <Copy SourceFiles="@(_LibreProGpuSourceRuntimeDll)" DestinationFolder="$(TargetDir)" SkipUnchangedFiles="true" Condition="'@(_LibreProGpuSourceRuntimeDll)' != ''" />
+        <Copy SourceFiles="@(_LibreWpfSourceFont)" DestinationFolder="$(TargetDir)LibreWPF\Fonts" SkipUnchangedFiles="true" Condition="'@(_LibreWpfSourceFont)' != ''" />
+    </Target>
+
+    <Target Name="CopyLibreWpfNativeRuntimeAssets" AfterTargets="CopyFilesToOutputDirectory" Condition="'$(PkgLibreWPF_Transport)' != ''">
+        <ItemGroup>
+            <_LibreWpfNativeRuntimeDll Include="$(PkgLibreWPF_Transport)\runtimes\win-x64\native\*.dll" />
+        </ItemGroup>
+        <Copy SourceFiles="@(_LibreWpfNativeRuntimeDll)" DestinationFolder="$(TargetDir)" SkipUnchangedFiles="true" Condition="'@(_LibreWpfNativeRuntimeDll)' != ''" />
+    </Target>
+
+    <Target Name="CopyProGpuNativeRuntimeAssets" AfterTargets="CopyFilesToOutputDirectory" Condition="'$(PkgProGPU_Backend_Native)' != ''">
+        <ItemGroup>
+            <_ProGpuNativeRuntimeDll Include="$(PkgProGPU_Backend_Native)\runtimes\win-x64\native\*.dll" />
+        </ItemGroup>
+        <Copy SourceFiles="@(_ProGpuNativeRuntimeDll)" DestinationFolder="$(TargetDir)" SkipUnchangedFiles="true" Condition="'@(_ProGpuNativeRuntimeDll)' != ''" />
+    </Target>
+</Project>

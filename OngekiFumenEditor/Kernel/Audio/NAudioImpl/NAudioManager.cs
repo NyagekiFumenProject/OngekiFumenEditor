@@ -112,7 +112,7 @@ namespace OngekiFumenEditor.Kernel.Audio.NAudioImpl
                 audioOutputDevice = audioOutputType switch
                 {
                     AudioOutputType.Asio => new AsioOut() { AutoStop = false },
-                    AudioOutputType.Wasapi => new WasapiOut(AudioClientShareMode.Shared, 0),
+                    AudioOutputType.Wasapi => new WasapiOut(AudioClientShareMode.Shared, 100),
                     AudioOutputType.WaveOut or _ => new WaveOutEvent() { DesiredLatency = 100 },
                 };
             }

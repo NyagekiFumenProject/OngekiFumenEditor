@@ -74,6 +74,8 @@ namespace OngekiFumenEditor.Kernel.Graphics.Skia.RenderControls.Backends.OpenGL
 
             var info = new SKImageInfo(pixelSize.Width, pixelSize.Height, SKImageInfo.PlatformColorType, SKAlphaType.Premul);
 
+            oglContext.MakeCurrent();
+
             if (bitmap == null || info.Width != bitmap.PixelWidth || info.Height != bitmap.PixelHeight)
                 RecrateBitmap(info, scaleX, scaleY);
 

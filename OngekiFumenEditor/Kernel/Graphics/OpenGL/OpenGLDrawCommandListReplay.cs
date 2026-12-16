@@ -28,6 +28,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.OpenGL
         private static DefaultPolygonDrawing polygonDrawing;
         private static DefaultStringDrawing stringDrawing;
         private static DefaultBeamDrawing beamDrawing;
+        private static bool initialized;
 
         private static readonly Stack<Matrix4x4> modelMatrixStack = new();
         private static readonly Stack<Matrix4x4> viewMatrixStack = new();
@@ -63,24 +64,34 @@ namespace OngekiFumenEditor.Kernel.Graphics.OpenGL
 
         private static void EnsureInitialized(DefaultOpenGLRenderManagerImpl manager)
         {
-            if (lineDrawing is not null)
+            if (initialized)
                 return;
 
-            lineDrawing = new(manager);
-            simpleLineDrawing = new(manager);
-            textureDrawing = new(manager);
-            batchTextureDrawing = new(manager);
-            highlightBatchTextureDrawing = new(manager);
-            circleDrawing = new(manager);
-            polygonDrawing = new(manager);
-            stringDrawing = new(manager);
-            beamDrawing = new(manager);
+            try
+            {
+                lineDrawing = new(manager);
+                simpleLineDrawing = new(manager);
+                textureDrawing = new(manager);
+                batchTextureDrawing = new(manager);
+                highlightBatchTextureDrawing = new(manager);
+                circleDrawing = new(manager);
+                polygonDrawing = new(manager);
+                stringDrawing = new(manager);
+                beamDrawing = new(manager);
+                initialized = true;
+            }
+            catch
+            {
+                Dispose();
+                throw;
+            }
         }
 
         public static void Dispose()
         {
             lock (replayGate)
             {
+                initialized = false;
                 lineDrawing?.Dispose();
                 simpleLineDrawing?.Dispose();
                 textureDrawing?.Dispose();

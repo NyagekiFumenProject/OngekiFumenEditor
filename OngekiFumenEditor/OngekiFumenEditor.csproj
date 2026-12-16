@@ -16,7 +16,14 @@
         <ApplicationIcon>Resources\Icons\logo.ico</ApplicationIcon>
         <UseAppHost>true</UseAppHost>
         <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
+        <!-- ProGPU.Backend.Dx12 requires an explicit executable RID; keep the
+             historical RID-less output path for existing launch scripts. -->
+        <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+        <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
     </PropertyGroup>
+
+    <!--LibreWPF/ProGPU 从 Dependences 下的源码克隆构建并被本工程引用，详见 scripts/build-librewpf-source.ps1-->
+    <Import Project="..\scripts\LibreWpfSourceDependencies.props" />
 
     <!--仅 publish 时启用 RID 与 SingleFile 配置, 避免影响普通 build 的 bin 路径-->
     <PropertyGroup Condition="'$(_IsPublishing)' == 'true' or '$(PublishProtocol)' != ''">
@@ -239,6 +246,8 @@
         <PackageReference Include="NetTopologySuite" Version="2.6.0" />
         <PackageReference Include="OpenTK" Version="4.9.4" />
         <PackageReference Include="OpenTK.GLWpfControl" Version="4.3.6" />
+        <PackageReference Include="ProGPU.Backend.Dx12" Version="0.1.0-preview.69" />
+        <!-- SDK 已为 PortableFrameworkReferences 无条件添加 Silk.NET.Input/Windowing/WebGPU、OpenFontSharp、StbImageSharp 与 System.* 支持包；其余见 LibreWpfSourceDependencies.props -->
         <PackageReference Include="PixiEditor.ColorPicker" Version="3.4.2.3" />
         <PackageReference Include="SharpVectors" Version="1.8.6" ExcludeAssets="compile;runtime" GeneratePathProperty="true" />
         <PackageReference Include="SkiaSharp" Version="3.119.2" />

@@ -7,7 +7,9 @@ using OngekiFumenEditor.Kernel.Graphics.Performence;
 using OngekiFumenEditor.Utils;
 using OpenTK.Graphics.OpenGL;
 using OpenTK.Windowing.Common;
+#if WINDOWS
 using OpenTK.Wpf;
+#endif
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -40,7 +42,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.OpenGL
         private readonly OpenGLOffscreenRenderQueue offscreenRenderQueue = new();
         private readonly HashSet<DefaultOpenGLRenderContext> activeRenderContexts = new();
 
-        // Import the necessary Win32 functions
+#if WINDOWS
         [DllImport("opengl32.dll")]
         private static extern nint wglGetCurrentDC();
 
@@ -55,6 +57,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.OpenGL
             var functionPointer = wglGetProcAddress("wglDXSetResourceSharingNV");
             return functionPointer != nint.Zero;
         }
+#endif
 
         private TaskCompletionSource initTaskSource = new TaskCompletionSource();
         private bool initialized = false;
@@ -68,9 +71,20 @@ namespace OngekiFumenEditor.Kernel.Graphics.OpenGL
         public string Name { get; } = "OpenGL";
 
         /// <summary>
-        /// The OpenGL manager depends on the Windows-only GLWpfControl/WGL interop host.
+        /// Windows uses GLWpfControl with native WPF and PortableOpenGLRenderControl under LibreWPF;
+        /// other platforms use PortableOpenGLRenderControl's NativeWindow context.
         /// </summary>
-        public bool IsAvailable => !LibreWpfRuntime.IsActive;
+        public bool IsAvailable
+        {
+            get
+            {
+#if WINDOWS
+                return true;
+#else
+                return LibreWpfRuntime.IsActive;
+#endif
+            }
+        }
 
         private void Initialize()
         {
@@ -100,6 +114,8 @@ namespace OngekiFumenEditor.Kernel.Graphics.OpenGL
 
         private void InitializeOpenGL()
         {
+            EnsureGlContextCurrent();
+
             if (Properties.ProgramSetting.Default.OutputGraphicsLog)
             {
                 GL.DebugMessageCallback(OnOpenGLDebugLog, nint.Zero);
@@ -118,6 +134,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.OpenGL
 
             Log.LogDebug($"Prepare OpenGL version : {GL.GetInteger(GetPName.MajorVersion)}.{GL.GetInteger(GetPName.MinorVersion)}");
 
+#if WINDOWS
             try
             {
                 var isSupport = IsWGL_NV_DX_interopSupported();
@@ -127,6 +144,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.OpenGL
             {
                 Log.LogDebug($"WGL_NV_DX_interop support: EXCEPTION");
             }
+#endif
 
             if (Properties.ProgramSetting.Default.GraphicsCompatability)
             {
@@ -154,18 +172,11 @@ namespace OngekiFumenEditor.Kernel.Graphics.OpenGL
             return initTaskSource.Task;
         }
 
-        private static void ThrowIfUnsupported()
-        {
-            if (LibreWpfRuntime.IsActive)
-                throw new PlatformNotSupportedException("The OpenGL render manager requires the Windows-only GLWpfControl/WGL interop host and is not available on LibreWPF.");
-        }
-
         /// <inheritdoc />
         public async Task InitializeRenderControl(FrameworkElement renderControl, CancellationToken cancellation = default)
         {
-            ThrowIfUnsupported();
-            var glView = CheckRenderControl(renderControl);
-            var renderCtx = (await GetOrCreateRenderContext(glView, cancellation)) as DefaultOpenGLRenderContext;
+            var checkedControl = CheckRenderControl(renderControl);
+            var renderCtx = (await GetOrCreateRenderContext(checkedControl, cancellation)) as DefaultOpenGLRenderContext;
 
             if (renderCtx.IsInitialized)
                 return;
@@ -174,38 +185,52 @@ namespace OngekiFumenEditor.Kernel.Graphics.OpenGL
             var isOutputLog = Properties.ProgramSetting.Default.OutputGraphicsLog;
 
             var flag = isOutputLog ? ContextFlags.Debug : ContextFlags.Default;
-
-            GLWpfControlSettings setting = isCompatability ? new()
-            {
-                MajorVersion = 3,
-                MinorVersion = 3,
-                ContextFlags = flag | ContextFlags.ForwardCompatible,
-                Profile = ContextProfile.Compatability,
-            } : new()
-            {
-                MajorVersion = 4,
-                MinorVersion = 5,
-                ContextFlags = flag,
-                Profile = ContextProfile.Core
-            };
-
-            setting.ContextToUse = sharedContext;
-
-            Log.LogDebug($"ContextToUse: {setting.ContextToUse != default}");
+            var majorVersion = isCompatability ? 3 : 4;
+            var minorVersion = isCompatability ? 3 : 5;
+            var profile = isCompatability ? ContextProfile.Compatability : ContextProfile.Core;
+            var contextFlags = isCompatability ? flag | ContextFlags.ForwardCompatible : flag;
+            var samples = Math.Clamp(Properties.ProgramSetting.Default.MsaaSampleCount, 0, 8);
 
             Log.LogDebug($"GraphicsCompatability: {isCompatability}");
             Log.LogDebug($"OutputGraphicsLog: {isOutputLog}");
+            Log.LogDebug($"OpenGLContext.Version: {majorVersion}.{minorVersion}");
+            Log.LogDebug($"OpenGLContext.GraphicsContextFlags: {contextFlags}");
+            Log.LogDebug($"OpenGLContext.GraphicsProfile: {profile}");
+            Log.LogDebug($"OpenGLContext.Samples: {samples}");
 
-            Log.LogDebug($"GLWpfControlSettings.Version: {setting.MajorVersion}.{setting.MinorVersion}");
-            Log.LogDebug($"GLWpfControlSettings.GraphicsContextFlags: {setting.ContextFlags}");
-            Log.LogDebug($"GLWpfControlSettings.GraphicsProfile: {setting.Profile}");
+#if WINDOWS
+            if (checkedControl is GLWpfControl glView)
+            {
+                var setting = new GLWpfControlSettings
+                {
+                    MajorVersion = majorVersion,
+                    MinorVersion = minorVersion,
+                    ContextFlags = contextFlags,
+                    Profile = profile,
+                    Samples = samples,
+                    ContextToUse = sharedContext,
+                };
 
-            setting.Samples = Math.Clamp(Properties.ProgramSetting.Default.MsaaSampleCount, 0, 8);
-            Log.LogDebug($"GLWpfControlSettings.Samples: {setting.Samples}");
+                Log.LogDebug($"ContextToUse: {setting.ContextToUse != default}");
+                Log.LogDebug($"GLWpfControlSettings.Version: {setting.MajorVersion}.{setting.MinorVersion}");
+                Log.LogDebug($"GLWpfControlSettings.GraphicsContextFlags: {setting.ContextFlags}");
+                Log.LogDebug($"GLWpfControlSettings.GraphicsProfile: {setting.Profile}");
+                Log.LogDebug($"GLWpfControlSettings.Samples: {setting.Samples}");
 
-            glView.Start(setting);
-
-            sharedContext = sharedContext ?? glView.Context;
+                glView.Start(setting);
+                sharedContext = sharedContext ?? glView.Context;
+            }
+            else
+#endif
+            if (checkedControl is PortableOpenGLRenderControl portableView)
+            {
+                Log.LogDebug($"ContextToUse: {PortableOpenGLRenderControl.HasSharedContext}");
+                portableView.Start(majorVersion, minorVersion, profile, contextFlags, samples);
+            }
+            else
+            {
+                throw new Exception("renderControl must be GLWpfControl or PortableOpenGLRenderControl object.");
+            }
 
             if (!initialized)
             {
@@ -217,7 +242,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.OpenGL
 
             renderCtx.IsInitialized = true;
 
-            cacheStringMeasure = new DefaultStringMeasure();
+            cacheStringMeasure ??= new DefaultStringMeasure();
 
             await WaitForInitializationIsDone(cancellation);
         }
@@ -233,6 +258,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.OpenGL
         public IImage LoadImageFromStream(Stream stream)
         {
             CheckInitialization();
+            EnsureGlContextCurrent();
 
             using var bitmap = Image.FromStream(stream) as Bitmap;
             return new DefaultOpenGLTexture(bitmap);
@@ -244,10 +270,10 @@ namespace OngekiFumenEditor.Kernel.Graphics.OpenGL
         /// <inheritdoc />
         public Task<IRenderContext> GetOrCreateRenderContext(FrameworkElement renderControl, CancellationToken cancellation = default)
         {
-            var glView = CheckRenderControl(renderControl);
+            var validatedControl = CheckRenderControl(renderControl);
 
             if (!cachedRenderControlMap.TryGetValue(renderControl, out var renderContext))
-                renderContext = cachedRenderControlMap[renderControl] = new DefaultOpenGLRenderContext(this, glView);
+                renderContext = cachedRenderControlMap[renderControl] = new DefaultOpenGLRenderContext(this, validatedControl);
 
             return Task.FromResult(renderContext);
         }
@@ -278,23 +304,60 @@ namespace OngekiFumenEditor.Kernel.Graphics.OpenGL
             return cachedRenderControlMap.Remove(pair.Key);
         }
 
-        private GLWpfControl CheckRenderControl(FrameworkElement renderControl)
+        internal void AddRenderHandler(FrameworkElement renderControl, Action<TimeSpan> handler)
         {
-            if (renderControl is not GLWpfControl glView)
-                throw new Exception("renderControl must be GLWpfControl object.");
-            return glView;
+            if (renderControl is PortableOpenGLRenderControl portableView)
+            {
+                portableView.Render += handler;
+                return;
+            }
+#if WINDOWS
+            if (renderControl is GLWpfControl glView)
+            {
+                glView.Render += handler;
+                return;
+            }
+#endif
+            throw new InvalidOperationException($"Unsupported OpenGL render control type: {renderControl?.GetType().FullName ?? "null"}.");
+        }
+
+        internal void RemoveRenderHandler(FrameworkElement renderControl, Action<TimeSpan> handler)
+        {
+            if (renderControl is PortableOpenGLRenderControl portableView)
+            {
+                portableView.Render -= handler;
+                return;
+            }
+#if WINDOWS
+            if (renderControl is GLWpfControl glView)
+            {
+                glView.Render -= handler;
+                return;
+            }
+#endif
+            throw new InvalidOperationException($"Unsupported OpenGL render control type: {renderControl?.GetType().FullName ?? "null"}.");
+        }
+
+        private FrameworkElement CheckRenderControl(FrameworkElement renderControl)
+        {
+#if WINDOWS
+            if (renderControl is GLWpfControl)
+                return renderControl;
+#endif
+            if (renderControl is PortableOpenGLRenderControl)
+                return renderControl;
+
+            throw new Exception("renderControl must be GLWpfControl or PortableOpenGLRenderControl object.");
         }
 
         /// <inheritdoc />
         public FrameworkElement CreateRenderControl()
         {
-            ThrowIfUnsupported();
-            var glControl = new GLWpfControl()
-            {
-
-            };
-
-            return glControl;
+#if WINDOWS
+            if (!LibreWpfRuntime.IsActive)
+                return new GLWpfControl();
+#endif
+            return new PortableOpenGLRenderControl();
         }
 
         /// <inheritdoc />
@@ -331,6 +394,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.OpenGL
                     perfomenceMonitor.OnBeforePresent();
                     try
                     {
+                        EnsureGlContextCurrent();
                         OpenGLDrawCommandListReplay.Present(this, openGLRenderContext, drawCommandList);
                     }
                     finally
@@ -344,7 +408,6 @@ namespace OngekiFumenEditor.Kernel.Graphics.OpenGL
         /// <inheritdoc />
         public IOffscreenRenderContext CreateOffscreenToImage(OffscreenRenderOptions options)
         {
-            ThrowIfUnsupported();
             if (options is null)
                 throw new ArgumentNullException(nameof(options));
 
@@ -428,9 +491,19 @@ namespace OngekiFumenEditor.Kernel.Graphics.OpenGL
             }
         }
 
+        internal static void EnsureGlContextCurrent()
+        {
+            if (PortableOpenGLRenderControl.HasSharedContext)
+                PortableOpenGLRenderControl.MakeSharedContextCurrent();
+        }
+
         /// <summary>Whether a GL context is current on this thread (used to tell whether GL calls can be made safely).</summary>
         internal static bool HasCurrentGlContext()
         {
+            if (PortableOpenGLRenderControl.IsCurrentContext)
+                return true;
+
+#if WINDOWS
             try
             {
                 return wglGetCurrentDC() != nint.Zero;
@@ -439,6 +512,9 @@ namespace OngekiFumenEditor.Kernel.Graphics.OpenGL
             {
                 return false;
             }
+#else
+            return false;
+#endif
         }
     }
 }

@@ -1,4 +1,5 @@
 <Project Sdk="LibreWPF.Sdk/0.1.0-preview.69">
+    <Import Project="..\scripts\LibreWpfSourceDependencies.props" />
     <PropertyGroup>
         <OutputType>Exe</OutputType>
         <TargetFramework>net10.0-windows</TargetFramework>
