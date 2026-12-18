@@ -8,8 +8,9 @@ using ProGPU.Backend;
 namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
 {
     /// <summary>
-    /// ProGPU offscreen render context: renders run sequentially on the manager's offscreen render lane thread,
-    /// and every render produces its own CPU-backed <see cref="ProGPUImage"/> through texture readback.
+    /// ProGPU offscreen render context: renders run sequentially on the manager's offscreen render lane thread.
+    /// When sharing a live window device, renders produce GPU-backed <see cref="ProGPUImage"/>s without readback;
+    /// otherwise they use pooled readback targets and produce CPU-backed <see cref="ProGPUImage"/>s.
     /// </summary>
     internal sealed class ProGPUOffscreenRenderContext : IOffscreenRenderContext
     {
@@ -148,19 +149,45 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
             ArgumentNullException.ThrowIfNull(resources);
             Options.EnsureViewportMatches(drawCommandList.FrameState);
 
-            var target = resources.GetOrCreateTarget(this, Options.Width, Options.Height);
             var visual = resources.Visual;
             visual.Context.Clear();
             visual.Size = new Vector2(Options.Width, Options.Height);
 
-            var replay = new ProGPUDrawCommandListReplay(
+            resources.Replay.Present(
+                visual.Context,
                 replayContext,
                 drawCommandList.FrameState,
                 resources.Context,
                 resources.Compositor,
-                resources.StringDrawing);
-            replay.Present(visual.Context, drawCommandList.Commands);
+                resources.StringDrawing,
+                drawCommandList.Commands);
 
+            if (resources.IsSharedDevice)
+            {
+                GpuTexture outputTexture = null;
+                try
+                {
+                    outputTexture = resources.CreateOwnedOutputTexture(Options.Width, Options.Height);
+                    resources.Compositor.RenderOffscreen(
+                        visual,
+                        (uint)Options.Width,
+                        (uint)Options.Height,
+                        outputTexture,
+                        0f,
+                        1f,
+                        clearColor: drawCommandList.FrameState.CleanColor,
+                        loadExistingContents: drawCommandList.FrameState.CleanColor is null);
+                    return new ProGPUImage(outputTexture);
+                }
+                catch
+                {
+                    if (outputTexture is not null && !outputTexture.IsDisposed)
+                        outputTexture.Dispose();
+                    throw;
+                }
+            }
+
+            var target = resources.GetOrCreateReadbackTarget(this, Options.Width, Options.Height);
             resources.Compositor.RenderOffscreen(
                 visual,
                 (uint)Options.Width,

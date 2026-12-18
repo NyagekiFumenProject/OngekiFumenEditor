@@ -169,6 +169,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
         private readonly bool designMode;
         private readonly ProGPUCanvasImageProvider imageProvider = new();
         private readonly List<GpuTexture> deferredDisposeTextures = new();
+        private readonly ProGPUDrawCommandListReplay replay = new();
 
         private ProGpuWpfWindowHost boundHost;
         private ProGpuWgpuContext boundContext;
@@ -223,6 +224,35 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
             return Window.GetWindow(control) is { } window &&
                 ProGpuWpfDiagnostics.TryGetWindowHost(window, out var controlHost) &&
                 ReferenceEquals(controlHost, host);
+        }
+
+        internal static ProGpuWgpuContext TryGetAnyLiveContext()
+        {
+            var controls = GetPortableRenderControlsSnapshot();
+            foreach (var control in controls)
+            {
+                var ctx = Volatile.Read(ref control.boundContext);
+                if (ctx is { IsDisposed: false, IsDeviceLost: false })
+                    return ctx;
+            }
+
+            if (LibreWpfRuntime.IsActive)
+            {
+                try
+                {
+                    foreach (var activeHost in WpfPortableWindowActivation.GetActiveHosts())
+                    {
+                        var ctx = activeHost?.CompositionTarget?.Context;
+                        if (ctx is { IsDisposed: false, IsDeviceLost: false })
+                            return ctx;
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            return null;
         }
 
         internal static bool HasActiveRenderControls(ProGpuWpfWindowHost host)
@@ -354,7 +384,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
             {
                 ReleaseRenderer();
                 boundHost = host;
-                boundContext = context;
+                Volatile.Write(ref boundContext, context);
                 boundHost.RenderDeviceRecreated += OnRenderDeviceRecreated;
             }
 
@@ -408,13 +438,14 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
             visual.Context.Clear();
             visual.Size = new Vector2(canvasPixelWidth, canvasPixelHeight);
 
-            var replay = new ProGPUDrawCommandListReplay(
+            replay.Present(
+                visual.Context,
                 renderContext,
                 drawCommandList.FrameState,
                 boundContext,
                 compositor,
-                manager.StringDrawing);
-            replay.Present(visual.Context, drawCommandList.Commands);
+                manager.StringDrawing,
+                drawCommandList.Commands);
 
             compositor.RenderOffscreen(
                 visual,
@@ -447,13 +478,14 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
 
             replayVisual?.Context.Clear();
             replayVisual = null;
+            replay.ResetState();
 
             imageProvider.Reset();
             canvasImageSource = null;
             canvasPixelWidth = 0;
             canvasPixelHeight = 0;
             boundHost = null;
-            boundContext = null;
+            Volatile.Write(ref boundContext, null);
         }
 
         private void DrainDeferredDisposeTextures()

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using OngekiFumenEditor.Kernel.Graphics.DrawCommands;
 using OngekiFumenEditor.Kernel.Graphics.DrawCommands.DefaultDrawCommands;
 using OngekiFumenEditor.Kernel.Graphics.Performence;
@@ -17,6 +18,12 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
 {
     internal sealed class ProGPUDrawCommandListReplay
     {
+        private const int MeshGradientSegmentThreshold = 64;
+        private const int MaxCachedBrushes = 256;
+        private const int MaxCachedPens = 256;
+
+        private static readonly SolidColorBrush WhiteBrush = new(Vector4.One);
+
         private readonly record struct ReplayLineSegment(
             Vector2 StartPoint,
             Vector2 EndPoint,
@@ -36,26 +43,41 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
             bool HasGradient,
             bool IsContinuousPolyline);
 
-        private readonly IRenderContext renderContext;
-        private readonly DrawCommandListFrameState frameState;
-        private readonly WgpuContext gpuContext;
-        private readonly Compositor compositor;
-        private readonly ProGPUStringDrawing stringDrawing;
-        private readonly DrawingTargetContext targetContext;
+        private readonly record struct SolidLinePenKey(Vector4 Color, float LineWidth, VertexDash Dash);
 
+        private readonly record struct CirclePenKey(Vector4 Color, float Thickness);
+
+        private readonly DrawingTargetContext targetContext = new();
         private readonly Stack<Matrix4x4> modelMatrixStack = new();
         private readonly Stack<Matrix4x4> viewMatrixStack = new();
         private readonly Stack<Matrix4x4> projectionMatrixStack = new();
 
-        private readonly List<ReplayLineSegment> lineSegments = new();
-        private readonly List<LineRun> lineRuns = new();
-        private readonly List<Vector2> polygonPositions = new();
-        private readonly List<Vector4> polygonColors = new();
-        private readonly List<TexturePatch> texturePatchBuffer = new();
+        private readonly List<ReplayLineSegment> lineSegments = new(256);
+        private readonly List<LineRun> lineRuns = new(64);
+        private readonly List<Vector2> polylinePointsBuffer = new(256);
+        private readonly List<Vector2> polygonPositions = new(128);
+        private readonly List<Vector4> polygonColors = new(128);
+        private readonly List<ushort> polygonIndices = new(256);
+        private readonly List<TexturePatch> texturePatchBuffer = new(128);
+
+        private readonly Dictionary<Vector4, SolidColorBrush> solidBrushCache = new();
+        private readonly Dictionary<SolidLinePenKey, Pen> solidLinePenCache = new();
+        private readonly Dictionary<CirclePenKey, Pen> circlePenCache = new();
+        private readonly List<TexturePatch[]> beamPatchPool = new(4);
+        private int beamPatchPoolUsed;
+
+        private IRenderContext renderContext;
+        private WgpuContext gpuContext;
+        private Compositor compositor;
+        private ProGPUStringDrawing stringDrawing;
 
         private Matrix4x4 currentModelMatrix;
         private Matrix4x4 currentViewMatrix;
         private Matrix4x4 currentProjectionMatrix;
+
+        public ProGPUDrawCommandListReplay()
+        {
+        }
 
         public ProGPUDrawCommandListReplay(
             IRenderContext renderContext,
@@ -64,28 +86,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
             Compositor compositor,
             ProGPUStringDrawing stringDrawing)
         {
-            this.renderContext = renderContext ?? throw new ArgumentNullException(nameof(renderContext));
-            this.gpuContext = gpuContext ?? throw new ArgumentNullException(nameof(gpuContext));
-            this.compositor = compositor ?? throw new ArgumentNullException(nameof(compositor));
-            this.stringDrawing = stringDrawing ?? throw new ArgumentNullException(nameof(stringDrawing));
-            this.frameState = frameState;
-
-            currentModelMatrix = frameState.ModelMatrix;
-            currentViewMatrix = frameState.ViewMatrix;
-            currentProjectionMatrix = frameState.ProjectionMatrix;
-
-            targetContext = new DrawingTargetContext
-            {
-                ViewRelativeRect = new VisibleRect(
-                    new Vector2(frameState.ViewWidth, 0),
-                    new Vector2(0, frameState.ViewHeight)),
-                ViewWidth = frameState.ViewWidth,
-                ViewHeight = frameState.ViewHeight,
-                RenderScaleX = frameState.RenderScaleX,
-                RenderScaleY = frameState.RenderScaleY,
-                ViewMatrix = frameState.ViewMatrix,
-                ProjectionMatrix = frameState.ProjectionMatrix
-            };
+            Configure(renderContext, frameState, gpuContext, compositor, stringDrawing);
         }
 
         private IPerfomenceMonitor PerfomenceMonitor =>
@@ -98,14 +99,82 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
             Matrix4x4.CreateTranslation(targetContext.ViewWidth / 2f, targetContext.ViewHeight / 2f, 0f) *
             Matrix4x4.CreateScale(targetContext.RenderScaleX, targetContext.RenderScaleY, 1f);
 
+        public void ResetState()
+        {
+            renderContext = null;
+            gpuContext = null;
+            compositor = null;
+            stringDrawing = null;
+            modelMatrixStack.Clear();
+            viewMatrixStack.Clear();
+            projectionMatrixStack.Clear();
+            beamPatchPoolUsed = 0;
+            lineSegments.Clear();
+            lineRuns.Clear();
+            polylinePointsBuffer.Clear();
+            polygonPositions.Clear();
+            polygonColors.Clear();
+            polygonIndices.Clear();
+            texturePatchBuffer.Clear();
+            beamPatchPool.Clear();
+            beamPatchPoolUsed = 0;
+        }
+
+        private void Configure(
+            IRenderContext renderContext,
+            DrawCommandListFrameState frameState,
+            WgpuContext gpuContext,
+            Compositor compositor,
+            ProGPUStringDrawing stringDrawing)
+        {
+            this.renderContext = renderContext ?? throw new ArgumentNullException(nameof(renderContext));
+            this.gpuContext = gpuContext ?? throw new ArgumentNullException(nameof(gpuContext));
+            this.compositor = compositor ?? throw new ArgumentNullException(nameof(compositor));
+            this.stringDrawing = stringDrawing ?? throw new ArgumentNullException(nameof(stringDrawing));
+
+            modelMatrixStack.Clear();
+            viewMatrixStack.Clear();
+            projectionMatrixStack.Clear();
+            beamPatchPoolUsed = 0;
+
+            currentModelMatrix = frameState.ModelMatrix;
+            currentViewMatrix = frameState.ViewMatrix;
+            currentProjectionMatrix = frameState.ProjectionMatrix;
+
+            targetContext.ViewRelativeRect = new VisibleRect(
+                new Vector2(frameState.ViewWidth, 0),
+                new Vector2(0, frameState.ViewHeight));
+            targetContext.ViewWidth = frameState.ViewWidth;
+            targetContext.ViewHeight = frameState.ViewHeight;
+            targetContext.RenderScaleX = frameState.RenderScaleX;
+            targetContext.RenderScaleY = frameState.RenderScaleY;
+            targetContext.ViewMatrix = frameState.ViewMatrix;
+            targetContext.ProjectionMatrix = frameState.ProjectionMatrix;
+        }
+
+        public void Present(
+            SceneDrawingContext context,
+            IRenderContext renderContext,
+            DrawCommandListFrameState frameState,
+            WgpuContext gpuContext,
+            Compositor compositor,
+            ProGPUStringDrawing stringDrawing,
+            IReadOnlyList<DrawCommand> commands)
+        {
+            Configure(renderContext, frameState, gpuContext, compositor, stringDrawing);
+            Present(context, commands);
+        }
+
         public void Present(SceneDrawingContext context, IReadOnlyList<DrawCommand> commands)
         {
             ArgumentNullException.ThrowIfNull(context);
             ArgumentNullException.ThrowIfNull(commands);
 
-            foreach (var command in commands)
+            var perfomenceMonitor = PerfomenceMonitor;
+            var count = commands.Count;
+            for (var i = 0; i < count; i++)
             {
-                var perfomenceMonitor = PerfomenceMonitor;
+                var command = commands[i];
                 perfomenceMonitor.OnBeginDrawCommand(command);
                 try
                 {
@@ -220,17 +289,73 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
             return stack.Pop();
         }
 
+        private SolidColorBrush GetOrCreateSolidBrush(Vector4 color)
+        {
+            if (IsOpaqueWhite(color))
+                return WhiteBrush;
+
+            if (solidBrushCache.TryGetValue(color, out var brush))
+                return brush;
+
+            if (solidBrushCache.Count >= MaxCachedBrushes)
+                solidBrushCache.Clear();
+
+            brush = new SolidColorBrush(color);
+            solidBrushCache[color] = brush;
+            return brush;
+        }
+
+        private Pen GetOrCreateSolidLinePen(Vector4 color, float lineWidth, VertexDash dash)
+        {
+            var key = new SolidLinePenKey(color, lineWidth, dash);
+            if (solidLinePenCache.TryGetValue(key, out var pen))
+                return pen;
+
+            if (solidLinePenCache.Count >= MaxCachedPens)
+                solidLinePenCache.Clear();
+
+            pen = new Pen(GetOrCreateSolidBrush(color), lineWidth, PenLineJoin.Miter)
+            {
+                StartLineCap = PenLineCap.Flat,
+                EndLineCap = PenLineCap.Flat,
+                DashCap = PenLineCap.Flat
+            };
+            ApplyDash(pen, dash, lineWidth);
+            solidLinePenCache[key] = pen;
+            return pen;
+        }
+
+        private Pen GetOrCreateCirclePen(Vector4 color, float thickness)
+        {
+            var key = new CirclePenKey(color, thickness);
+            if (circlePenCache.TryGetValue(key, out var pen))
+                return pen;
+
+            if (circlePenCache.Count >= MaxCachedPens)
+                circlePenCache.Clear();
+
+            pen = new Pen(GetOrCreateSolidBrush(color), thickness);
+            circlePenCache[key] = pen;
+            return pen;
+        }
+
         private void DrawLines(SceneDrawingContext context, IReadOnlyList<LineVertex> points, float lineWidth)
         {
             if (points.Count < 2 || !(lineWidth > 0f))
                 return;
 
-            BuildLineSegments(points);
+            BuildLineSegments(points, out var gradientSegmentCount, out var hasDashedSegment);
             if (lineSegments.Count == 0)
                 return;
 
-            BuildLineRuns();
             var baseTransform = BaseTransform;
+            if (gradientSegmentCount >= MeshGradientSegmentThreshold && !hasDashedSegment)
+            {
+                DrawMeshFallback(context, lineWidth, baseTransform);
+                return;
+            }
+
+            BuildLineRuns();
 
             for (var runIndex = 0; runIndex < lineRuns.Count; runIndex++)
             {
@@ -246,23 +371,41 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
             }
         }
 
-        private void BuildLineSegments(IReadOnlyList<LineVertex> points)
+        private void BuildLineSegments(
+            IReadOnlyList<LineVertex> points,
+            out int gradientSegmentCount,
+            out bool hasDashedSegment)
         {
             lineSegments.Clear();
-            for (var i = 0; i < points.Count - 1; i++)
+            gradientSegmentCount = 0;
+            hasDashedSegment = false;
+
+            var count = points.Count;
+            for (var i = 0; i < count - 1; i++)
             {
                 var start = points[i];
                 var end = points[i + 1];
+
+                // Skip fully transparent bridge connectors used to separate disconnected polylines.
+                if (start.Color.W <= 0f && end.Color.W <= 0f)
+                    continue;
+
                 var length = Vector2.Distance(start.Point, end.Point);
                 if (!(length > 0f))
                     continue;
+
+                var dash = NormalizeDash(start.Dash);
+                if (IsDashed(dash))
+                    hasDashedSegment = true;
+                if (start.Color != end.Color)
+                    gradientSegmentCount++;
 
                 lineSegments.Add(new ReplayLineSegment(
                     start.Point,
                     end.Point,
                     start.Color,
                     end.Color,
-                    NormalizeDash(start.Dash),
+                    dash,
                     length));
             }
         }
@@ -272,9 +415,10 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
             lineRuns.Clear();
             var hasCurrent = false;
 
-            for (var segmentIndex = 0; segmentIndex < lineSegments.Count; segmentIndex++)
+            var segments = CollectionsMarshal.AsSpan(lineSegments);
+            for (var segmentIndex = 0; segmentIndex < segments.Length; segmentIndex++)
             {
-                var segment = lineSegments[segmentIndex];
+                ref readonly var segment = ref segments[segmentIndex];
                 var isGradient = segment.IsGradient;
                 var color = segment.StartColor;
                 var dash = segment.Dash;
@@ -283,7 +427,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
                     lineRuns[^1].Color == color && lineRuns[^1].Dash == dash)
                 {
                     var run = lineRuns[^1];
-                    var previousEnd = lineSegments[run.StartIndex + run.Count - 1].EndPoint;
+                    var previousEnd = segments[run.StartIndex + run.Count - 1].EndPoint;
                     run = run with
                     {
                         Count = run.Count + 1,
@@ -308,9 +452,11 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
 
         private void DrawGradientRun(SceneDrawingContext context, LineRun run, float lineWidth, Matrix4x4 baseTransform)
         {
-            for (var i = run.StartIndex; i < run.StartIndex + run.Count; i++)
+            var segments = CollectionsMarshal.AsSpan(lineSegments);
+            var endExclusive = run.StartIndex + run.Count;
+            for (var i = run.StartIndex; i < endExclusive; i++)
             {
-                var segment = lineSegments[i];
+                ref readonly var segment = ref segments[i];
                 var brush = new LinearGradientBrush(
                     segment.StartPoint,
                     segment.EndPoint,
@@ -334,51 +480,275 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
 
         private void DrawSolidRun(SceneDrawingContext context, LineRun run, float lineWidth, Matrix4x4 baseTransform)
         {
+            var pen = GetOrCreateSolidLinePen(run.Color, lineWidth, run.Dash);
             var dashed = IsDashed(run.Dash);
-            var path = new PathGeometry { FillRule = FillRule.Nonzero };
+            var segments = CollectionsMarshal.AsSpan(lineSegments).Slice(run.StartIndex, run.Count);
 
-            if (run.IsContinuousPolyline && !dashed)
+            if (!dashed)
             {
-                var first = lineSegments[run.StartIndex];
-                var figure = new PathFigure(first.StartPoint, isClosed: false)
+                if (segments.Length == 1)
                 {
-                    IsFilled = true
-                };
-                for (var i = run.StartIndex; i < run.StartIndex + run.Count; i++)
-                    figure.Segments.Add(new LineSegment(lineSegments[i].EndPoint));
-                path.Figures.Add(figure);
-            }
-            else
-            {
-                PathFigure currentFigure = null;
-                var previousEnd = new Vector2(float.NaN, float.NaN);
-                for (var i = run.StartIndex; i < run.StartIndex + run.Count; i++)
+                    context.DrawLine(pen, segments[0].StartPoint, segments[0].EndPoint, baseTransform);
+                    PerfomenceMonitor.CountDrawCall();
+                    return;
+                }
+
+                if (run.IsContinuousPolyline)
                 {
-                    var segment = lineSegments[i];
-                    if (dashed || currentFigure is null || segment.StartPoint != previousEnd)
+                    EmitZeroAllocPolyline(context, pen, segments, baseTransform);
+                    PerfomenceMonitor.CountDrawCall();
+                    return;
+                }
+
+                // Disconnected solid sub-chains: emit each contiguous sub-chain via zero-alloc DrawLine / DrawPolyline.
+                var idx = 0;
+                while (idx < segments.Length)
+                {
+                    var chainStart = idx;
+                    var prevEnd = segments[idx].EndPoint;
+                    idx++;
+                    while (idx < segments.Length && segments[idx].StartPoint == prevEnd)
                     {
-                        currentFigure = new PathFigure(segment.StartPoint, isClosed: false)
-                        {
-                            IsFilled = true
-                        };
-                        path.Figures.Add(currentFigure);
+                        prevEnd = segments[idx].EndPoint;
+                        idx++;
                     }
 
-                    currentFigure.Segments.Add(new LineSegment(segment.EndPoint));
-                    previousEnd = segment.EndPoint;
+                    var chainSlice = segments.Slice(chainStart, idx - chainStart);
+                    if (chainSlice.Length == 1)
+                        context.DrawLine(pen, chainSlice[0].StartPoint, chainSlice[0].EndPoint, baseTransform);
+                    else
+                        EmitZeroAllocPolyline(context, pen, chainSlice, baseTransform);
                 }
+
+                PerfomenceMonitor.CountDrawCall();
+                return;
             }
 
-            var pen = new Pen(new SolidColorBrush(run.Color), lineWidth, PenLineJoin.Miter)
+            if (segments.Length == 1)
             {
-                StartLineCap = PenLineCap.Flat,
-                EndLineCap = PenLineCap.Flat,
-                DashCap = PenLineCap.Flat
-            };
-            ApplyDash(pen, run.Dash, lineWidth);
+                context.DrawLine(pen, segments[0].StartPoint, segments[0].EndPoint, baseTransform);
+                PerfomenceMonitor.CountDrawCall();
+                return;
+            }
+
+            var path = new PathGeometry { FillRule = FillRule.Nonzero };
+            for (var i = 0; i < segments.Length; i++)
+            {
+                ref readonly var segment = ref segments[i];
+                var figure = new PathFigure(segment.StartPoint, isClosed: false)
+                {
+                    IsFilled = false
+                };
+                figure.Segments.Add(new LineSegment(segment.EndPoint));
+                path.Figures.Add(figure);
+            }
 
             context.DrawPath(null, pen, path, baseTransform);
             PerfomenceMonitor.CountDrawCall();
+        }
+
+        private void EmitZeroAllocPolyline(
+            SceneDrawingContext context,
+            Pen pen,
+            ReadOnlySpan<ReplayLineSegment> contiguousSegments,
+            Matrix4x4 baseTransform)
+        {
+            var pointCount = contiguousSegments.Length + 1;
+            polylinePointsBuffer.Clear();
+            if (polylinePointsBuffer.Capacity < pointCount)
+                polylinePointsBuffer.Capacity = pointCount;
+
+            polylinePointsBuffer.Add(contiguousSegments[0].StartPoint);
+            for (var i = 0; i < contiguousSegments.Length; i++)
+                polylinePointsBuffer.Add(contiguousSegments[i].EndPoint);
+
+            var srcSpan = CollectionsMarshal.AsSpan(polylinePointsBuffer);
+            var pointBuffer = context.PointBuffer;
+            var offset = pointBuffer.Count;
+            var required = offset + pointCount;
+            if (pointBuffer.Capacity < required)
+                pointBuffer.Capacity = Math.Max(required, pointBuffer.Capacity * 2);
+            CollectionsMarshal.SetCount(pointBuffer, required);
+            srcSpan.CopyTo(CollectionsMarshal.AsSpan(pointBuffer).Slice(offset, pointCount));
+
+            context.Commands.Add(new RenderCommand
+            {
+                Type = RenderCommandType.DrawPolyline,
+                Pen = pen,
+                PointBufferOffset = offset,
+                PointBufferCount = pointCount,
+                IsClosed = false,
+                Transform = baseTransform,
+                IsPenThicknessLocal = true,
+                GeometryCache = null
+            });
+        }
+
+        private void DrawMeshFallback(SceneDrawingContext context, float lineWidth, Matrix4x4 baseTransform)
+        {
+            var segments = CollectionsMarshal.AsSpan(lineSegments);
+            var useIndexed = segments.Length <= (ushort.MaxValue / 8);
+            var requiredVertices = useIndexed ? segments.Length * 8 : segments.Length * 18;
+            var requiredIndices = useIndexed ? segments.Length * 18 : 0;
+
+            polygonPositions.Clear();
+            polygonColors.Clear();
+            polygonIndices.Clear();
+            if (polygonPositions.Capacity < requiredVertices)
+                polygonPositions.Capacity = requiredVertices;
+            if (polygonColors.Capacity < requiredVertices)
+                polygonColors.Capacity = requiredVertices;
+            if (requiredIndices > 0 && polygonIndices.Capacity < requiredIndices)
+                polygonIndices.Capacity = requiredIndices;
+
+            var axisScale = Math.Max(0.001f, MaxAxisScale(baseTransform));
+            var feather = 1.0f / axisScale;
+            var halfWidth = lineWidth * 0.5f;
+            var innerHalf = Math.Max(0f, halfWidth - feather * 0.5f);
+            var outerHalf = halfWidth + feather * 0.5f;
+
+            if (useIndexed)
+            {
+                CollectionsMarshal.SetCount(polygonPositions, requiredVertices);
+                CollectionsMarshal.SetCount(polygonColors, requiredVertices);
+                CollectionsMarshal.SetCount(polygonIndices, requiredIndices);
+                var posSpan = CollectionsMarshal.AsSpan(polygonPositions);
+                var colSpan = CollectionsMarshal.AsSpan(polygonColors);
+                var idxSpan = CollectionsMarshal.AsSpan(polygonIndices);
+
+                for (var i = 0; i < segments.Length; i++)
+                {
+                    ref readonly var seg = ref segments[i];
+                    var delta = seg.EndPoint - seg.StartPoint;
+                    var normal = new Vector2(-delta.Y, delta.X) / seg.Length;
+
+                    var inner = normal * innerHalf;
+                    var outer = normal * outerHalf;
+
+                    var sCol = seg.StartColor;
+                    var eCol = seg.EndColor;
+                    var sTrans = new Vector4(sCol.X, sCol.Y, sCol.Z, 0f);
+                    var eTrans = new Vector4(eCol.X, eCol.Y, eCol.Z, 0f);
+
+                    var vBase = i * 8;
+                    posSpan[vBase + 0] = seg.StartPoint - outer;
+                    posSpan[vBase + 1] = seg.StartPoint - inner;
+                    posSpan[vBase + 2] = seg.StartPoint + inner;
+                    posSpan[vBase + 3] = seg.StartPoint + outer;
+                    posSpan[vBase + 4] = seg.EndPoint - outer;
+                    posSpan[vBase + 5] = seg.EndPoint - inner;
+                    posSpan[vBase + 6] = seg.EndPoint + inner;
+                    posSpan[vBase + 7] = seg.EndPoint + outer;
+
+                    colSpan[vBase + 0] = sTrans;
+                    colSpan[vBase + 1] = sCol;
+                    colSpan[vBase + 2] = sCol;
+                    colSpan[vBase + 3] = sTrans;
+                    colSpan[vBase + 4] = eTrans;
+                    colSpan[vBase + 5] = eCol;
+                    colSpan[vBase + 6] = eCol;
+                    colSpan[vBase + 7] = eTrans;
+
+                    var uBase = (ushort)vBase;
+                    var iBase = i * 18;
+                    // Left AA feather quad
+                    idxSpan[iBase + 0] = (ushort)(uBase + 0);
+                    idxSpan[iBase + 1] = (ushort)(uBase + 4);
+                    idxSpan[iBase + 2] = (ushort)(uBase + 5);
+                    idxSpan[iBase + 3] = (ushort)(uBase + 0);
+                    idxSpan[iBase + 4] = (ushort)(uBase + 5);
+                    idxSpan[iBase + 5] = (ushort)(uBase + 1);
+                    // Solid core quad
+                    idxSpan[iBase + 6] = (ushort)(uBase + 1);
+                    idxSpan[iBase + 7] = (ushort)(uBase + 5);
+                    idxSpan[iBase + 8] = (ushort)(uBase + 6);
+                    idxSpan[iBase + 9] = (ushort)(uBase + 1);
+                    idxSpan[iBase + 10] = (ushort)(uBase + 6);
+                    idxSpan[iBase + 11] = (ushort)(uBase + 2);
+                    // Right AA feather quad
+                    idxSpan[iBase + 12] = (ushort)(uBase + 2);
+                    idxSpan[iBase + 13] = (ushort)(uBase + 6);
+                    idxSpan[iBase + 14] = (ushort)(uBase + 7);
+                    idxSpan[iBase + 15] = (ushort)(uBase + 2);
+                    idxSpan[iBase + 16] = (ushort)(uBase + 7);
+                    idxSpan[iBase + 17] = (ushort)(uBase + 3);
+                }
+
+                var indexedMesh = new VertexMesh2D(
+                    VertexMeshTopology.Triangles,
+                    posSpan,
+                    colors: colSpan,
+                    indices: idxSpan);
+                context.DrawVertexMesh(
+                    WhiteBrush,
+                    indexedMesh,
+                    VertexColorBlendMode.Modulate,
+                    baseTransform);
+                PerfomenceMonitor.CountDrawCall();
+                return;
+            }
+
+            for (var i = 0; i < segments.Length; i++)
+            {
+                ref readonly var seg = ref segments[i];
+                var delta = seg.EndPoint - seg.StartPoint;
+                var normal = new Vector2(-delta.Y, delta.X) / seg.Length;
+
+                var inner = normal * innerHalf;
+                var outer = normal * outerHalf;
+
+                var sInnerA = seg.StartPoint - inner;
+                var sInnerB = seg.StartPoint + inner;
+                var eInnerA = seg.EndPoint - inner;
+                var eInnerB = seg.EndPoint + inner;
+
+                var sOuterA = seg.StartPoint - outer;
+                var sOuterB = seg.StartPoint + outer;
+                var eOuterA = seg.EndPoint - outer;
+                var eOuterB = seg.EndPoint + outer;
+
+                var sCol = seg.StartColor;
+                var eCol = seg.EndColor;
+                var sTrans = new Vector4(sCol.X, sCol.Y, sCol.Z, 0f);
+                var eTrans = new Vector4(eCol.X, eCol.Y, eCol.Z, 0f);
+
+                AppendMeshQuad(sOuterA, eOuterA, eInnerA, sInnerA, sTrans, eTrans, eCol, sCol);
+                AppendMeshQuad(sInnerA, eInnerA, eInnerB, sInnerB, sCol, eCol, eCol, sCol);
+                AppendMeshQuad(sInnerB, eInnerB, eOuterB, sOuterB, sCol, eCol, eTrans, sTrans);
+            }
+
+            if (polygonPositions.Count == 0)
+                return;
+
+            var mesh = new VertexMesh2D(
+                VertexMeshTopology.Triangles,
+                CollectionsMarshal.AsSpan(polygonPositions),
+                colors: CollectionsMarshal.AsSpan(polygonColors));
+            context.DrawVertexMesh(
+                WhiteBrush,
+                mesh,
+                VertexColorBlendMode.Modulate,
+                baseTransform);
+            PerfomenceMonitor.CountDrawCall();
+        }
+
+        private void AppendMeshQuad(
+            Vector2 p0, Vector2 p1, Vector2 p2, Vector2 p3,
+            Vector4 c0, Vector4 c1, Vector4 c2, Vector4 c3)
+        {
+            polygonPositions.Add(p0);
+            polygonPositions.Add(p1);
+            polygonPositions.Add(p2);
+            polygonPositions.Add(p0);
+            polygonPositions.Add(p2);
+            polygonPositions.Add(p3);
+
+            polygonColors.Add(c0);
+            polygonColors.Add(c1);
+            polygonColors.Add(c2);
+            polygonColors.Add(c0);
+            polygonColors.Add(c2);
+            polygonColors.Add(c3);
         }
 
         private static void ApplyDash(Pen pen, VertexDash dash, float lineWidth)
@@ -396,12 +766,17 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
         private void DrawCircles(SceneDrawingContext context, DrawCirclesCommand command)
         {
             var baseTransform = BaseTransform;
-            foreach (var instance in command.Instances)
+            var instances = command.Instances;
+            var count = instances.Count;
+            var monitor = PerfomenceMonitor;
+
+            for (var i = 0; i < count; i++)
             {
+                var instance = instances[i];
                 if (instance.IsSolid)
                 {
                     context.DrawEllipse(
-                        new SolidColorBrush(instance.Color),
+                        GetOrCreateSolidBrush(instance.Color),
                         null,
                         instance.Point,
                         instance.Radius,
@@ -415,14 +790,14 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
                         : Pen.HairlineThickness;
                     context.DrawEllipse(
                         null,
-                        new Pen(new SolidColorBrush(instance.Color), thickness),
+                        GetOrCreateCirclePen(instance.Color, thickness),
                         instance.Point,
                         instance.Radius,
                         instance.Radius,
                         baseTransform);
                 }
 
-                PerfomenceMonitor.CountDrawCall();
+                monitor.CountDrawCall();
             }
         }
 
@@ -435,20 +810,28 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
                 _ => throw new NotSupportedException($"Unsupported polygon primitive: {command.Primitive}")
             };
 
+            var vertices = command.Vertices;
+            var count = vertices.Count;
             polygonPositions.Clear();
             polygonColors.Clear();
-            foreach (var vertex in command.Vertices)
+            if (polygonPositions.Capacity < count)
+                polygonPositions.Capacity = count;
+            if (polygonColors.Capacity < count)
+                polygonColors.Capacity = count;
+
+            for (var i = 0; i < count; i++)
             {
+                var vertex = vertices[i];
                 polygonPositions.Add(vertex.Point);
                 polygonColors.Add(vertex.Color);
             }
 
             var mesh = new VertexMesh2D(
                 topology,
-                System.Runtime.InteropServices.CollectionsMarshal.AsSpan(polygonPositions),
-                colors: System.Runtime.InteropServices.CollectionsMarshal.AsSpan(polygonColors));
+                CollectionsMarshal.AsSpan(polygonPositions),
+                colors: CollectionsMarshal.AsSpan(polygonColors));
             context.DrawVertexMesh(
-                new SolidColorBrush(Vector4.One),
+                WhiteBrush,
                 mesh,
                 VertexColorBlendMode.Modulate,
                 BaseTransform);
@@ -484,9 +867,15 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
             }
 
             texturePatchBuffer.Clear();
+            var instanceCount = instances.Count;
+            if (texturePatchBuffer.Capacity < instanceCount)
+                texturePatchBuffer.Capacity = instanceCount;
+
             var sourceRect = new SceneRect(0f, 0f, gpuTexture.Width, gpuTexture.Height);
-            foreach (var instance in instances)
+            var monitor = PerfomenceMonitor;
+            for (var i = 0; i < instanceCount; i++)
             {
+                var instance = instances[i];
                 var size = instance.Size;
                 if (size.X == 0f || size.Y == 0f)
                     continue;
@@ -508,7 +897,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
                     spriteTransform,
                     color: patchColor,
                     colorBlendMode: VertexColorBlendMode.Modulate));
-                PerfomenceMonitor.CountDrawCall();
+                monitor.CountDrawCall();
             }
 
             if (texturePatchBuffer.Count == 0)
@@ -543,22 +932,47 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
                 Matrix4x4.CreateTranslation(pivot.X, pivot.Y, 0f);
             var sourceRect = new SceneRect(0f, 0f, gpuTexture.Width, gpuTexture.Height);
             var patchColor = IsOpaqueWhite(command.Color) ? (Vector4?)null : command.Color;
-            var patch = new TexturePatch(
-                sourceRect,
-                rect,
-                Matrix3x2.Identity,
-                color: patchColor,
-                colorBlendMode: VertexColorBlendMode.Modulate);
-
-            context.Commands.Add(new RenderCommand
+            if (patchColor is null)
             {
-                Type = RenderCommandType.DrawTexture,
-                Texture = gpuTexture,
-                TexturePatches = new[] { patch },
-                Rect = default,
-                Transform = beamTransform,
-                TextureSamplingMode = TextureSamplingMode.Linear
-            });
+                context.Commands.Add(new RenderCommand
+                {
+                    Type = RenderCommandType.DrawTexture,
+                    Texture = gpuTexture,
+                    SrcRect = sourceRect,
+                    Rect = rect,
+                    Transform = beamTransform,
+                    TextureSamplingMode = TextureSamplingMode.Linear
+                });
+            }
+            else
+            {
+                TexturePatch[] patches;
+                if (beamPatchPoolUsed < beamPatchPool.Count)
+                {
+                    patches = beamPatchPool[beamPatchPoolUsed];
+                }
+                else
+                {
+                    patches = new TexturePatch[1];
+                    beamPatchPool.Add(patches);
+                }
+                beamPatchPoolUsed++;
+                patches[0] = new TexturePatch(
+                    sourceRect,
+                    rect,
+                    Matrix3x2.Identity,
+                    color: patchColor,
+                    colorBlendMode: VertexColorBlendMode.Modulate);
+                context.Commands.Add(new RenderCommand
+                {
+                    Type = RenderCommandType.DrawTexture,
+                    Texture = gpuTexture,
+                    TexturePatches = patches,
+                    Rect = default,
+                    Transform = beamTransform,
+                    TextureSamplingMode = TextureSamplingMode.Linear
+                });
+            }
             PerfomenceMonitor.CountDrawCall();
         }
 

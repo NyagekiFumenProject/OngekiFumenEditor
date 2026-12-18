@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.Numerics;
 using System.Threading;
 using System.Threading.Tasks;
 using OngekiFumenEditor.Kernel.Graphics.DrawCommands;
@@ -14,62 +13,127 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
 {
     internal sealed class ProGPUOffscreenLaneResources : IDisposable
     {
-        private readonly Dictionary<ProGPUOffscreenRenderContext, GpuTexture> targets = new();
+        private const int MaxPooledTargets = 4;
+
+        private readonly Dictionary<ProGPUOffscreenRenderContext, GpuTexture> activeTargets = new();
+        private readonly List<GpuTexture> pooledTargets = new(MaxPooledTargets);
 
         public ProGPUOffscreenLaneResources(
             WgpuContext context,
             Compositor compositor,
-            ProGPUStringDrawing stringDrawing)
+            ProGPUStringDrawing stringDrawing,
+            bool isSharedDevice)
         {
             Context = context ?? throw new ArgumentNullException(nameof(context));
             Compositor = compositor ?? throw new ArgumentNullException(nameof(compositor));
             StringDrawing = stringDrawing ?? throw new ArgumentNullException(nameof(stringDrawing));
+            IsSharedDevice = isSharedDevice;
         }
 
         public WgpuContext Context { get; }
         public Compositor Compositor { get; }
         public ProGPUStringDrawing StringDrawing { get; }
+        public bool IsSharedDevice { get; }
         public DrawingVisual Visual { get; } = new();
+        public ProGPUDrawCommandListReplay Replay { get; } = new();
 
-        public GpuTexture GetOrCreateTarget(ProGPUOffscreenRenderContext owner, int width, int height)
+        public GpuTexture CreateOwnedOutputTexture(int width, int height)
         {
-            if (targets.TryGetValue(owner, out var existing) && !existing.IsDisposed)
-                return existing;
-
-            if (existing is not null && !existing.IsDisposed)
-                existing.Dispose();
-
-            var target = new GpuTexture(
+            return new GpuTexture(
                 Context,
                 (uint)width,
                 (uint)height,
                 TextureFormat.Rgba8Unorm,
                 TextureUsage.RenderAttachment | TextureUsage.TextureBinding | TextureUsage.CopySrc | TextureUsage.CopyDst,
+                "ProGPU Offscreen Image",
+                alphaMode: GpuTextureAlphaMode.Premultiplied);
+        }
+
+        public GpuTexture GetOrCreateReadbackTarget(ProGPUOffscreenRenderContext owner, int width, int height)
+        {
+            var uWidth = (uint)width;
+            var uHeight = (uint)height;
+
+            if (activeTargets.TryGetValue(owner, out var existing))
+            {
+                if (!existing.IsDisposed && existing.Width == uWidth && existing.Height == uHeight)
+                    return existing;
+
+                activeTargets.Remove(owner);
+                RecycleOrDisposeTarget(existing);
+            }
+
+            for (var i = pooledTargets.Count - 1; i >= 0; i--)
+            {
+                var candidate = pooledTargets[i];
+                if (candidate.IsDisposed)
+                {
+                    pooledTargets.RemoveAt(i);
+                    continue;
+                }
+
+                if (candidate.Width == uWidth && candidate.Height == uHeight)
+                {
+                    pooledTargets.RemoveAt(i);
+                    activeTargets[owner] = candidate;
+                    return candidate;
+                }
+            }
+
+            var target = new GpuTexture(
+                Context,
+                uWidth,
+                uHeight,
+                TextureFormat.Rgba8Unorm,
+                TextureUsage.RenderAttachment | TextureUsage.TextureBinding | TextureUsage.CopySrc | TextureUsage.CopyDst,
                 "ProGPU Offscreen Target",
                 alphaMode: GpuTextureAlphaMode.Premultiplied);
-            targets[owner] = target;
+            activeTargets[owner] = target;
             return target;
         }
 
         public void ReleaseTarget(ProGPUOffscreenRenderContext owner)
         {
-            if (!targets.Remove(owner, out var target))
+            if (!activeTargets.Remove(owner, out var target))
                 return;
 
-            if (target is not null && !target.IsDisposed)
-                target.Dispose();
+            RecycleOrDisposeTarget(target);
+        }
+
+        private void RecycleOrDisposeTarget(GpuTexture target)
+        {
+            if (target is null || target.IsDisposed)
+                return;
+
+            if (pooledTargets.Count >= MaxPooledTargets)
+            {
+                var evicted = pooledTargets[0];
+                pooledTargets.RemoveAt(0);
+                if (evicted is not null && !evicted.IsDisposed)
+                    evicted.Dispose();
+            }
+
+            pooledTargets.Add(target);
         }
 
         public void Dispose()
         {
-            foreach (var target in targets.Values)
+            foreach (var target in activeTargets.Values)
             {
                 if (target is not null && !target.IsDisposed)
                     target.Dispose();
             }
+            activeTargets.Clear();
 
-            targets.Clear();
+            foreach (var target in pooledTargets)
+            {
+                if (target is not null && !target.IsDisposed)
+                    target.Dispose();
+            }
+            pooledTargets.Clear();
+
             Visual.Context.Clear();
+            Replay.ResetState();
         }
     }
 
@@ -84,19 +148,25 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
 
     /// <summary>
     /// ProGPU offscreen render lane: one background thread plus an unbounded FIFO queue.
-    /// All offscreen contexts share the thread and its headless WebGPU context/compositor.
+    /// When a live window host device is available, borrows its <see cref="WgpuContext"/> so offscreen
+    /// textures share pipeline caches and avoid CPU readback/re-upload; otherwise uses a headless device
+    /// with pooled readback targets.
     /// </summary>
     internal sealed class ProGPUOffscreenRenderLane
     {
         private readonly BlockingCollection<ProGPUOffscreenLaneJob> queue = new(new ConcurrentQueue<ProGPUOffscreenLaneJob>());
         private readonly ProGPUStringDrawing stringDrawing;
+        private readonly Func<WgpuContext> sharedContextProvider;
         private readonly Thread thread;
         private int terminating;
-        private Exception initializationError;
 
-        public ProGPUOffscreenRenderLane(string threadName, ProGPUStringDrawing stringDrawing = null)
+        public ProGPUOffscreenRenderLane(
+            string threadName,
+            ProGPUStringDrawing stringDrawing = null,
+            Func<WgpuContext> sharedContextProvider = null)
         {
             this.stringDrawing = stringDrawing ?? new ProGPUStringDrawing();
+            this.sharedContextProvider = sharedContextProvider;
             thread = new Thread(Loop)
             {
                 IsBackground = true,
@@ -128,23 +198,24 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
             }
         }
 
+        /// <summary>
+        /// Asynchronously returns the context's readback target (if any) to the lane pool without blocking the caller thread.
+        /// Callers must already have waited for their own in-flight renders to settle before calling this method.
+        /// </summary>
         internal void ReleaseTarget(ProGPUOffscreenRenderContext owner)
         {
             ArgumentNullException.ThrowIfNull(owner);
             if (IsTerminated)
                 return;
 
-            var job = new ProGPUOffscreenReleaseJob(owner);
             try
             {
-                SubmitJob(job);
+                SubmitJob(new ProGPUOffscreenReleaseJob(owner));
             }
             catch (ObjectDisposedException)
             {
-                return;
+                // Lane closed concurrently; its own Dispose cleans up all active and pooled targets.
             }
-
-            job.Wait();
         }
 
         /// <summary>
@@ -165,33 +236,93 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
 
         private void Loop()
         {
-            WgpuContext context = null;
+            WgpuContext ownedContext = null;
+            WgpuContext activeContext = null;
             Compositor compositor = null;
             ProGPUOffscreenLaneResources resources = null;
-            try
+            Exception ownedInitializationError = null;
+            var activeIsShared = false;
+
+            void DisposeActiveResources()
             {
+                resources?.Dispose();
+                resources = null;
+                compositor?.Dispose();
+                compositor = null;
+                activeContext = null;
+                activeIsShared = false;
+            }
+
+            bool TryEnsureResources(out Exception error)
+            {
+                error = null;
+                var candidateShared = sharedContextProvider?.Invoke();
+                if (candidateShared is { IsDisposed: false, IsDeviceLost: false })
+                {
+                    if (resources is not null && activeIsShared && ReferenceEquals(activeContext, candidateShared))
+                        return true;
+
+                    DisposeActiveResources();
+                    try
+                    {
+                        compositor = new Compositor(
+                            candidateShared,
+                            TextureFormat.Rgba8Unorm,
+                            CompositorOptions.Default with { EnableGpuHitTesting = false });
+                        activeContext = candidateShared;
+                        activeIsShared = true;
+                        resources = new ProGPUOffscreenLaneResources(candidateShared, compositor, stringDrawing, isSharedDevice: true);
+                        return true;
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.LogWarn($"Failed to bind ProGPU offscreen lane to shared device, falling back to headless device: {ex.Message}");
+                        DisposeActiveResources();
+                    }
+                }
+
+                if (resources is not null && !activeIsShared && ownedContext is { IsDisposed: false, IsDeviceLost: false })
+                    return true;
+
+                DisposeActiveResources();
+                if (ownedInitializationError is not null && ownedContext is null)
+                {
+                    error = ownedInitializationError;
+                    return false;
+                }
+
                 try
                 {
-                    context = new WgpuContext();
-                    context.Initialize(null);
+                    if (ownedContext is null || ownedContext.IsDisposed || ownedContext.IsDeviceLost)
+                    {
+                        ownedContext?.Dispose();
+                        ownedContext = new WgpuContext();
+                        ownedContext.Initialize(null);
+                    }
+
                     compositor = new Compositor(
-                        context,
+                        ownedContext,
                         TextureFormat.Rgba8Unorm,
                         CompositorOptions.Default with { EnableGpuHitTesting = false });
-                    resources = new ProGPUOffscreenLaneResources(context, compositor, stringDrawing);
+                    activeContext = ownedContext;
+                    activeIsShared = false;
+                    resources = new ProGPUOffscreenLaneResources(ownedContext, compositor, stringDrawing, isSharedDevice: false);
+                    return true;
                 }
                 catch (Exception ex)
                 {
-                    initializationError = ex;
-                    resources?.Dispose();
-                    resources = null;
-                    compositor?.Dispose();
-                    compositor = null;
-                    context?.Dispose();
-                    context = null;
+                    ownedInitializationError = ex;
+                    DisposeActiveResources();
+                    ownedContext?.Dispose();
+                    ownedContext = null;
+                    error = ex;
                     Log.LogError($"Failed to initialize the ProGPU offscreen render lane: {ex}");
+                    return false;
                 }
+            }
 
+            try
+            {
                 foreach (var job in queue.GetConsumingEnumerable())
                 {
                     if (job is ProGPUOffscreenRenderRequest request)
@@ -204,9 +335,9 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
                         {
                             request.Cancel();
                         }
-                        else if (initializationError is not null || resources is null)
+                        else if (!TryEnsureResources(out var initError) || resources is null)
                         {
-                            request.Fail(initializationError ?? new InvalidOperationException("The ProGPU offscreen render lane failed to initialize."));
+                            request.Fail(initError ?? new InvalidOperationException("The ProGPU offscreen render lane failed to initialize."));
                         }
                         else
                         {
@@ -228,9 +359,8 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
             }
             finally
             {
-                resources?.Dispose();
-                compositor?.Dispose();
-                context?.Dispose();
+                DisposeActiveResources();
+                ownedContext?.Dispose();
             }
         }
     }
@@ -238,7 +368,6 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
     internal sealed class ProGPUOffscreenReleaseJob : ProGPUOffscreenLaneJob
     {
         private readonly ProGPUOffscreenRenderContext owner;
-        private readonly ManualResetEventSlim completed = new(false);
 
         public ProGPUOffscreenReleaseJob(ProGPUOffscreenRenderContext owner)
         {
@@ -247,24 +376,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
 
         public override void Execute(ProGPUOffscreenLaneResources resources)
         {
-            try
-            {
-                resources?.ReleaseTarget(owner);
-            }
-            finally
-            {
-                completed.Set();
-            }
-        }
-
-        public override void CancelForShutdown(Exception exception)
-        {
-            completed.Set();
-        }
-
-        public void Wait()
-        {
-            completed.Wait();
+            resources?.ReleaseTarget(owner);
         }
     }
 

@@ -12,6 +12,8 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
 {
     public sealed class ProGPUImage : IImage
     {
+        private const int MaxHighlightEntriesPerContext = 8;
+
         private const string HighlightShader = """
             fn wpf_effect_main(uv: vec2<f32>, inputColor: vec4<f32>) -> vec4<f32> {
                 let source = wpf_sample_register(1u, uv);
@@ -26,8 +28,6 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
 
         private sealed class HighlightEntry
         {
-            public GpuTexture BlurTemp;
-            public GpuTexture BlurOut;
             public GpuTexture HighlightOut;
         }
 
@@ -35,13 +35,16 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
         {
             public GpuTexture BaseTexture;
             public readonly Dictionary<int, HighlightEntry> Highlights = new();
+            public readonly Queue<int> HighlightOrder = new();
         }
 
-        private readonly byte[] pixels;
+        private byte[] pixels;
+        private GpuTexture ownedTexture;
         private readonly int width;
         private readonly int height;
         private readonly object gate = new();
         private readonly Dictionary<WgpuContext, ContextTextures> texturesByContext = new();
+        private List<WgpuContext> deadContextSweepBuffer;
         private bool disposed;
 
         public ProGPUImage(byte[] premultipliedRgba32, int width, int height)
@@ -62,6 +65,17 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
             this.height = height;
         }
 
+        internal ProGPUImage(GpuTexture ownedGpuTexture)
+        {
+            ArgumentNullException.ThrowIfNull(ownedGpuTexture);
+            if (ownedGpuTexture.Width == 0 || ownedGpuTexture.Height == 0)
+                throw new ArgumentOutOfRangeException(nameof(ownedGpuTexture), "GPU texture dimensions must be positive.");
+
+            ownedTexture = ownedGpuTexture;
+            width = checked((int)ownedGpuTexture.Width);
+            height = checked((int)ownedGpuTexture.Height);
+        }
+
         public int Width => width;
         public int Height => height;
         public TextureWrapMode TextureWrapT { get; set; } = TextureWrapMode.Clamp;
@@ -69,7 +83,14 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
 
         public byte[] CopyPixelsRgba32Premultiplied()
         {
-            return (byte[])pixels.Clone();
+            lock (gate)
+            {
+                if (disposed)
+                    throw new ObjectDisposedException(nameof(ProGPUImage));
+
+                var backing = EnsureCpuPixelsLocked(throwIfUnavailable: true);
+                return (byte[])backing.Clone();
+            }
         }
 
         internal GpuTexture GetOrCreateTexture(WgpuContext context)
@@ -81,8 +102,13 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
                 if (disposed)
                     throw new ObjectDisposedException(nameof(ProGPUImage));
 
+                if (IsTextureUsableForContext(ownedTexture, context))
+                    return ownedTexture;
+
                 if (texturesByContext.TryGetValue(context, out var entry) && IsBaseTextureUsable(context, entry))
                     return entry.BaseTexture;
+
+                SweepDeadContextsLocked(context);
 
                 if (entry is not null)
                 {
@@ -90,6 +116,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
                     texturesByContext.Remove(context);
                 }
 
+                var cpuPixels = EnsureCpuPixelsLocked(throwIfUnavailable: false);
                 entry = new ContextTextures();
                 texturesByContext[context] = entry;
                 entry.BaseTexture = new GpuTexture(
@@ -100,7 +127,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
                     TextureUsage.TextureBinding | TextureUsage.CopyDst,
                     "ProGPU Image",
                     alphaMode: GpuTextureAlphaMode.Premultiplied);
-                entry.BaseTexture.WritePixels<byte>(pixels);
+                entry.BaseTexture.WritePixels<byte>(cpuPixels);
                 return entry.BaseTexture;
             }
         }
@@ -113,7 +140,11 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
             if (!float.IsFinite(sigma) || sigma <= 0f)
                 return GetOrCreateTexture(context);
 
-            var key = BitConverter.SingleToInt32Bits(sigma);
+            // Quantize sigma to 1/64 px increments so minor float jitter reuses the cached highlight texture.
+            var quantizedSigma = MathF.Round(sigma * 64f) / 64f;
+            if (quantizedSigma <= 0f)
+                return GetOrCreateTexture(context);
+            var key = BitConverter.SingleToInt32Bits(quantizedSigma);
 
             lock (gate)
             {
@@ -123,15 +154,18 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
                 var source = GetOrCreateTexture(context);
                 if (!texturesByContext.TryGetValue(context, out var entry))
                 {
-                    // GetOrCreateTexture must have created the entry unless disposed was set concurrently.
-                    throw new InvalidOperationException("ProGPU image texture cache entry was not created.");
+                    entry = new ContextTextures();
+                    texturesByContext[context] = entry;
                 }
 
                 if (entry.Highlights.TryGetValue(key, out var cached) && IsHighlightUsable(context, cached))
                     return cached.HighlightOut;
 
                 if (cached is not null)
+                {
                     DisposeHighlight(cached);
+                    entry.Highlights.Remove(key);
+                }
 
                 GpuTexture blurTemp = null;
                 GpuTexture blurOut = null;
@@ -163,7 +197,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
                         "ProGPU Highlight",
                         alphaMode: GpuTextureAlphaMode.Premultiplied);
 
-                    compositor.ApplyGaussianBlur(source, blurTemp, blurOut, sigma, sigma);
+                    compositor.ApplyGaussianBlur(source, blurTemp, blurOut, quantizedSigma, quantizedSigma);
 
                     var parameters = new WpfShaderEffectParams
                     {
@@ -191,23 +225,31 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
                         clearColor: null,
                         loadExistingContents: false);
 
+                    // Temporary blur intermediates are never sampled again after highlightOut is produced.
+                    DisposeTexture(ref blurTemp);
+                    DisposeTexture(ref blurOut);
+
                     if (parameters.IsFailed)
                     {
                         Log.LogError($"ProGPU highlight shader failed: {parameters.LastError}");
-                        DisposeTexture(ref blurTemp);
-                        DisposeTexture(ref blurOut);
                         DisposeTexture(ref highlightOut);
                         entry.Highlights.Remove(key);
                         return source;
                     }
 
+                    while (entry.Highlights.Count >= MaxHighlightEntriesPerContext && entry.HighlightOrder.Count > 0)
+                    {
+                        var oldestKey = entry.HighlightOrder.Dequeue();
+                        if (entry.Highlights.Remove(oldestKey, out var evicted))
+                            DisposeHighlight(evicted);
+                    }
+
                     var highlight = new HighlightEntry
                     {
-                        BlurTemp = blurTemp,
-                        BlurOut = blurOut,
                         HighlightOut = highlightOut
                     };
                     entry.Highlights[key] = highlight;
+                    entry.HighlightOrder.Enqueue(key);
                     return highlightOut;
                 }
                 catch
@@ -220,37 +262,83 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
             }
         }
 
-        private static bool IsBaseTextureUsable(WgpuContext context, ContextTextures entry)
+        private byte[] EnsureCpuPixelsLocked(bool throwIfUnavailable)
+        {
+            if (pixels is not null)
+                return pixels;
+
+            if (ownedTexture is { IsDisposed: false, Context: { IsDisposed: false, IsDeviceLost: false } })
+            {
+                pixels = ownedTexture.ReadPixels();
+                return pixels;
+            }
+
+            if (throwIfUnavailable)
+                throw new InvalidOperationException("The GPU-backed ProGPUImage device is no longer available for pixel readback.");
+
+            Log.LogWarn("GPU-backed ProGPUImage lost its source device before readback; substituting transparent pixels.");
+            pixels = new byte[checked(width * height * 4)];
+            return pixels;
+        }
+
+        private void SweepDeadContextsLocked(WgpuContext activeContext)
+        {
+            if (texturesByContext.Count == 0)
+                return;
+
+            deadContextSweepBuffer?.Clear();
+            foreach (var pair in texturesByContext)
+            {
+                if (ReferenceEquals(pair.Key, activeContext))
+                    continue;
+                if (pair.Key.IsDisposed || pair.Key.IsDeviceLost)
+                {
+                    deadContextSweepBuffer ??= new List<WgpuContext>(2);
+                    deadContextSweepBuffer.Add(pair.Key);
+                }
+            }
+
+            if (deadContextSweepBuffer is { Count: > 0 })
+            {
+                foreach (var dead in deadContextSweepBuffer)
+                {
+                    if (texturesByContext.Remove(dead, out var deadEntry))
+                        DisposeContextEntry(deadEntry);
+                }
+                deadContextSweepBuffer.Clear();
+            }
+        }
+
+        private static bool IsTextureUsableForContext(GpuTexture texture, WgpuContext context)
         {
             return !context.IsDisposed &&
-                   entry.BaseTexture is { IsDisposed: false, Context: not null } &&
-                   entry.BaseTexture.Context.SharesDeviceWith(context);
+                   !context.IsDeviceLost &&
+                   texture is { IsDisposed: false, Context: { IsDisposed: false, IsDeviceLost: false } owner } &&
+                   owner.SharesDeviceWith(context);
+        }
+
+        private static bool IsBaseTextureUsable(WgpuContext context, ContextTextures entry)
+        {
+            return IsTextureUsableForContext(entry.BaseTexture, context);
         }
 
         private static bool IsHighlightUsable(WgpuContext context, HighlightEntry entry)
         {
-            return !context.IsDisposed &&
-                   entry.BlurTemp is { IsDisposed: false } &&
-                   entry.BlurOut is { IsDisposed: false } &&
-                   entry.HighlightOut is { IsDisposed: false, Context: not null } &&
-                   entry.HighlightOut.Context.SharesDeviceWith(context);
+            return IsTextureUsableForContext(entry.HighlightOut, context);
         }
 
-        private void DisposeContextEntry(ContextTextures entry)
+        private static void DisposeContextEntry(ContextTextures entry)
         {
             foreach (var highlight in entry.Highlights.Values)
                 DisposeHighlight(highlight);
             entry.Highlights.Clear();
+            entry.HighlightOrder.Clear();
             DisposeTexture(ref entry.BaseTexture);
-            entry.BaseTexture = null;
         }
 
         private static void DisposeHighlight(HighlightEntry highlight)
         {
-            DisposeTexture(ref highlight.BlurTemp);
-            DisposeTexture(ref highlight.BlurOut);
             DisposeTexture(ref highlight.HighlightOut);
-            highlight.HighlightOut = null;
         }
 
         private static void DisposeTexture(ref GpuTexture texture)
@@ -269,6 +357,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
                     return;
                 disposed = true;
 
+                DisposeTexture(ref ownedTexture);
                 foreach (var pair in texturesByContext)
                     DisposeContextEntry(pair.Value);
                 texturesByContext.Clear();

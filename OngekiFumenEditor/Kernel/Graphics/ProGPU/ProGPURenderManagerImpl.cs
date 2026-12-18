@@ -9,6 +9,7 @@ using System.Windows;
 using OngekiFumenEditor.Kernel.Graphics.DrawCommands;
 using OngekiFumenEditor.Kernel.Graphics.Performence;
 using OngekiFumenEditor.Utils;
+using ProGPU.Backend;
 using StbImageSharp;
 
 namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
@@ -31,7 +32,9 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
         private readonly object offscreenGate = new();
         private readonly ProGPUStringDrawing stringDrawing = new();
         private bool initialized;
+        private bool terminated;
         private ProGPUOffscreenRenderLane offscreenLane;
+        private Func<WgpuContext> sharedContextOverride;
 
         /// <inheritdoc />
         public string Name { get; } = "ProGPU";
@@ -265,7 +268,10 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
         {
             ProGPUOffscreenRenderLane lane;
             lock (offscreenGate)
+            {
+                terminated = true;
                 lane = offscreenLane;
+            }
 
             foreach (var renderControl in cachedRenderControlMap.Values.Select(x => x.Control).ToArray())
                 renderControl.ReleaseRenderer();
@@ -287,14 +293,32 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
             return Task.CompletedTask;
         }
 
+        internal void SetSharedContextOverrideForTesting(Func<WgpuContext> provider)
+        {
+            Volatile.Write(ref sharedContextOverride, provider);
+        }
+
+        private WgpuContext TryGetSharedOffscreenContext()
+        {
+            var custom = Volatile.Read(ref sharedContextOverride);
+            if (custom is not null)
+            {
+                var overridden = custom();
+                if (overridden is { IsDisposed: false, IsDeviceLost: false })
+                    return overridden;
+            }
+
+            return ProGPURenderControl.TryGetAnyLiveContext();
+        }
+
         private ProGPUOffscreenRenderLane GetOrCreateOffscreenLane()
         {
             lock (offscreenGate)
             {
-                if (offscreenLane is { IsTerminated: true })
+                if (terminated || offscreenLane is { IsTerminated: true })
                     throw new ObjectDisposedException(nameof(ProGPURenderManagerImpl), "The offscreen render lane has been closed.");
 
-                return offscreenLane ??= new ProGPUOffscreenRenderLane("ProGPU-Offscreen", stringDrawing);
+                return offscreenLane ??= new ProGPUOffscreenRenderLane("ProGPU-Offscreen", stringDrawing, TryGetSharedOffscreenContext);
             }
         }
     }
