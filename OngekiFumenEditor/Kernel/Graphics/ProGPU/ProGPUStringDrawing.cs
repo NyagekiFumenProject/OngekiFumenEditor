@@ -1,5 +1,8 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.ComponentModel;
+using System.Configuration;
 using System.Linq;
 using System.Numerics;
 using System.Threading;
@@ -25,13 +28,46 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
 
     internal sealed class ProGPUStringDrawing : IStringMeasure
     {
+        private const string DefaultFallbackFamily = "Consolas";
+        private const int MaxBoundsCacheEntries = 4096;
+        private const int MaxBrushCacheEntries = 128;
+
+        private static readonly string[] FallbackCandidates =
+        [
+            "Consolas",
+            "Segoe UI",
+            "Arial",
+            "DejaVu Sans",
+            "Noto Sans"
+        ];
+
         private readonly record struct BoundsKey(string Text, TtfFont Font, int FontSize);
+
+        private readonly record struct FontCacheKey(string Family, bool Bold, bool Italic);
+
+        private sealed class FontCacheKeyComparer : IEqualityComparer<FontCacheKey>
+        {
+            public static readonly FontCacheKeyComparer Instance = new();
+
+            public bool Equals(FontCacheKey x, FontCacheKey y)
+            {
+                return x.Bold == y.Bold &&
+                       x.Italic == y.Italic &&
+                       string.Equals(x.Family, y.Family, StringComparison.OrdinalIgnoreCase);
+            }
+
+            public int GetHashCode(FontCacheKey obj)
+            {
+                return HashCode.Combine(
+                    StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Family ?? string.Empty),
+                    obj.Bold,
+                    obj.Italic);
+            }
+        }
 
         private readonly record struct FontResolution(TtfFont Font, bool SyntheticBold, bool SyntheticItalic);
 
         private readonly record struct LayoutBounds(float Left, float Top, float Right, float Bottom);
-
-        private const int MaxBoundsCacheEntries = 4096;
 
         private static readonly Lazy<ProGPUFontHandle[]> defaultSupportFonts = new(
             static () => SystemFontFamilyProvider.GetFamilyNames()
@@ -39,55 +75,83 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
                 .ToArray(),
             LazyThreadSafetyMode.ExecutionAndPublication);
 
-        private readonly object boundsCacheGate = new();
-        private readonly Dictionary<BoundsKey, LayoutBounds> boundsCache = new();
-        private readonly Queue<BoundsKey> boundsCacheOrder = new();
+        private static volatile string cachedConfiguredFontFamily;
+        private static volatile bool cachedDisableAntialiasing;
 
-        private readonly object fontCacheGate = new();
-        private readonly Dictionary<(string Family, bool Bold, bool Italic), FontResolution> fontCache = new();
+        static ProGPUStringDrawing()
+        {
+            RefreshCachedSettings();
+            ProgramSetting.Default.PropertyChanged += OnProgramSettingPropertyChanged;
+            ProgramSetting.Default.SettingsLoaded += OnProgramSettingsLoaded;
+        }
+
+        private static void OnProgramSettingPropertyChanged(object sender, PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName is null or "" or
+                nameof(ProgramSetting.EditorFontFamilyName) or
+                nameof(ProgramSetting.DisableStringRendererAntialiasing))
+            {
+                RefreshCachedSettings();
+            }
+        }
+
+        private static void OnProgramSettingsLoaded(object sender, SettingsLoadedEventArgs e)
+        {
+            RefreshCachedSettings();
+        }
+
+        private static void RefreshCachedSettings()
+        {
+            cachedConfiguredFontFamily = ProgramSetting.Default.EditorFontFamilyName;
+            cachedDisableAntialiasing = ProgramSetting.Default.DisableStringRendererAntialiasing;
+        }
+
+        private readonly ConcurrentDictionary<FontCacheKey, FontResolution> fontCache = new(FontCacheKeyComparer.Instance);
+        private readonly ConcurrentDictionary<BoundsKey, LayoutBounds> boundsCache = new();
+        private readonly ConcurrentQueue<BoundsKey> boundsCacheOrder = new();
+        private readonly ConcurrentDictionary<Vector4, SolidColorBrush> textBrushCache = new();
 
         internal static IReadOnlyList<ProGPUFontHandle> DefaultSupportFonts => defaultSupportFonts.Value;
 
         public IEnumerable<IFontHandle> SupportFonts => DefaultSupportFonts;
 
-        private static IFontHandle GetDefaultHandle()
-        {
-            var configured = ProgramSetting.Default.EditorFontFamilyName;
-            var fonts = defaultSupportFonts.Value;
-            if (!string.IsNullOrWhiteSpace(configured))
-            {
-                var match = fonts.FirstOrDefault(x => string.Equals(x.FamilyName, configured, StringComparison.OrdinalIgnoreCase));
-                return match ?? new ProGPUFontHandle(configured);
-            }
-
-            return fonts.FirstOrDefault(x => x.FamilyName.ToLower() == "consola");
-        }
-
         private TtfFont ResolveFont(IFontHandle handle, FontStyle style, out bool syntheticBold, out bool syntheticItalic)
         {
-            var family = (handle ?? GetDefaultHandle())?.FamilyName;
-            var bold = style.HasFlag(FontStyle.Bold);
-            var italic = style.HasFlag(FontStyle.Italic);
-            var cacheKey = (family ?? string.Empty, bold, italic);
-
-            lock (fontCacheGate)
+            var family = handle?.FamilyName;
+            if (string.IsNullOrWhiteSpace(family))
             {
-                if (fontCache.TryGetValue(cacheKey, out var cached))
-                {
-                    syntheticBold = cached.SyntheticBold;
-                    syntheticItalic = cached.SyntheticItalic;
-                    return cached.Font;
-                }
+                var configured = cachedConfiguredFontFamily;
+                family = string.IsNullOrWhiteSpace(configured) ? DefaultFallbackFamily : configured;
             }
 
-            var request = new FontStyleRequest(bold ? 700 : 400, 5, italic ? FontSlant.Italic : FontSlant.Upright);
+            var bold = (style & FontStyle.Bold) != 0;
+            var italic = (style & FontStyle.Italic) != 0;
+            var cacheKey = new FontCacheKey(family, bold, italic);
+
+            if (fontCache.TryGetValue(cacheKey, out var cached))
+            {
+                syntheticBold = cached.SyntheticBold;
+                syntheticItalic = cached.SyntheticItalic;
+                return cached.Font;
+            }
+
+            return ResolveFontSlow(cacheKey, out syntheticBold, out syntheticItalic);
+        }
+
+        private TtfFont ResolveFontSlow(FontCacheKey cacheKey, out bool syntheticBold, out bool syntheticItalic)
+        {
+            var request = new FontStyleRequest(
+                cacheKey.Bold ? 700 : 400,
+                5,
+                cacheKey.Italic ? FontSlant.Italic : FontSlant.Upright);
+
             TtfFont font = null;
-            if (!string.IsNullOrWhiteSpace(family))
-                font = FontManager.Default.MatchFamily(family, request);
+            if (!string.IsNullOrWhiteSpace(cacheKey.Family))
+                font = FontManager.Default.MatchFamily(cacheKey.Family, request);
 
             if (font is null)
             {
-                foreach (var candidate in new[] { "Consolas", "Segoe UI", "Arial", "DejaVu Sans", "Noto Sans" })
+                foreach (var candidate in FallbackCandidates)
                 {
                     font = FontManager.Default.MatchFamily(candidate, request);
                     if (font is not null)
@@ -104,15 +168,13 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
 
             font ??= FontApi.PlatformFallbackFont;
             if (font is null)
-                throw new InvalidOperationException($"Unable to resolve a font for family '{family}'.");
+                throw new InvalidOperationException($"Unable to resolve a font for family '{cacheKey.Family}'.");
 
-            syntheticBold = bold && font.WeightClass < 600;
-            syntheticItalic = italic && !font.IsItalic;
+            syntheticBold = cacheKey.Bold && font.WeightClass < 600;
+            syntheticItalic = cacheKey.Italic && !font.IsItalic;
 
             var resolution = new FontResolution(font, syntheticBold, syntheticItalic);
-            lock (fontCacheGate)
-                fontCache[cacheKey] = resolution;
-
+            fontCache.TryAdd(cacheKey, resolution);
             return font;
         }
 
@@ -122,29 +184,31 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
                 return default;
 
             var key = new BoundsKey(text, font, fontSize);
-            lock (boundsCacheGate)
-            {
-                if (boundsCache.TryGetValue(key, out var cached))
-                    return cached;
-            }
+            if (boundsCache.TryGetValue(key, out var cached))
+                return cached;
 
             var bounds = CalculateLayoutBounds(text, font, fontSize);
-
-            lock (boundsCacheGate)
+            if (boundsCache.TryAdd(key, bounds))
             {
-                if (!boundsCache.ContainsKey(key))
-                {
-                    boundsCache[key] = bounds;
-                    boundsCacheOrder.Enqueue(key);
-                    while (boundsCacheOrder.Count > MaxBoundsCacheEntries)
-                    {
-                        var oldest = boundsCacheOrder.Dequeue();
-                        boundsCache.Remove(oldest);
-                    }
-                }
+                boundsCacheOrder.Enqueue(key);
+                while (boundsCache.Count > MaxBoundsCacheEntries && boundsCacheOrder.TryDequeue(out var oldest))
+                    boundsCache.TryRemove(oldest, out _);
             }
 
             return bounds;
+        }
+
+        private SolidColorBrush GetOrCreateBrush(Vector4 color)
+        {
+            if (textBrushCache.TryGetValue(color, out var brush))
+                return brush;
+
+            if (textBrushCache.Count >= MaxBrushCacheEntries)
+                textBrushCache.Clear();
+
+            brush = new SolidColorBrush(color);
+            textBrushCache.TryAdd(color, brush);
+            return brush;
         }
 
         private static LayoutBounds CalculateLayoutBounds(string text, TtfFont font, int fontSize)
@@ -238,13 +302,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
         {
             text ??= string.Empty;
 
-            if (scale.X == 0 || scale.Y == 0)
-            {
-                measureTextSize = Vector2.Zero;
-                return;
-            }
-
-            if (text.Length == 0)
+            if (scale.X == 0 || scale.Y == 0 || text.Length == 0)
             {
                 measureTextSize = Vector2.Zero;
                 return;
@@ -268,15 +326,16 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
                 Matrix4x4.CreateScale(1f, -1f, 1f) *
                 baseTransform;
 
-            var textRenderingMode = ProgramSetting.Default.DisableStringRendererAntialiasing
+            var textRenderingMode = cachedDisableAntialiasing
                 ? TextRenderingMode.Aliased
                 : TextRenderingMode.Grayscale;
 
+            var brush = GetOrCreateBrush(color);
             context.DrawText(
                 text,
                 font,
                 fontSize,
-                new SolidColorBrush(color),
+                brush,
                 baseline,
                 textTransform,
                 isBold: syntheticBold,
@@ -288,8 +347,8 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
                 textShapingOptions: null,
                 textAlignment: TextAlignment.Left);
 
-            var isUnderline = style.HasFlag(FontStyle.Underline);
-            var isStrike = style.HasFlag(FontStyle.Strike);
+            var isUnderline = (style & FontStyle.Underline) != 0;
+            var isStrike = (style & FontStyle.Strike) != 0;
             if (isUnderline || isStrike)
             {
                 var metricsScale = fontSize / (float)font.UnitsPerEm;
@@ -297,7 +356,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
                 if (thickness <= 0f)
                     thickness = 2f;
 
-                var pen = new Pen(new SolidColorBrush(color), thickness);
+                var pen = new Pen(brush, thickness);
                 if (isUnderline)
                 {
                     var underlineY = baseline.Y + (font.UnderlinePosition ?? 0) * metricsScale;
