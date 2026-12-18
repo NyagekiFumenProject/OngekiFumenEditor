@@ -424,44 +424,77 @@ LibreWPF preview.69 的 `ManagedPortable` 在 Windows 上默认走 SDK 原生 WP
     `ProGPU.Wpf.dll` 为 `0.1.0-preview.70+3ca935d59e242ee7d0ad7969d3b58d3f117cfe3f`，
     `PresentationFramework/PresentationCore/WindowsBase` 为 `11.0.0-dev`。测试实例随后停止。
 
-### 2026-12-16：LibreWPF/跨平台下启用 OpenGL 渲染后端
+### 2026-12-17：废弃 Skia/OpenGL 渲染并切换唯一 ProGPU 渲染管理器；修复编辑器帧率卡顿
 
-- OpenGL 渲染管理器：`DefaultOpenGLRenderManagerImpl`/`DefaultOpenGLRenderContext` 此前绑定
-  Windows 专用 `GLWpfControl`（`D3DImage`/`WGL_NV_DX_interop`）并在 `LibreWpfRuntime.IsActive`
-  时直接禁用。现重命名为通用 `FrameworkElement` 渲染控件接口：原生 Windows WPF
-  （`#if WINDOWS && !LibreWpfRuntime.IsActive`）继续使用 `GLWpfControl`，LibreWPF 与其他平台
-  使用新增 `PortableOpenGLRenderControl`；`IsAvailable` 在 Windows 为 true、其他平台为
-  `LibreWpfRuntime.IsActive`，移除 LibreWPF 下的管理器/离屏禁用检查，WGL 扩展查询限制在
-  `#if WINDOWS`。
-- 便携 OpenGL 控件：`PortableOpenGLRenderControl` 在 Windows (`#if WINDOWS`) 创建隐藏 Win32
-  窗口，经 WGL 创建 4.5 Core（或兼容设置下 3.3 Compatibility，尝试失败回退 legacy 上下文），
-  显式加载 `OpenGL.GL`、`OpenGL4.GL`（现有字形渲染器使用）和 `Wgl` 绑定；非 Windows 使用
-  OpenTK `NativeWindow` 离屏窗口 + `GLFWBindingsContext`。多控件共享 GL 上下文；渲染用私有
-  FBO（RGBA8 颜色纹理、Depth24Stencil8，按 `MsaaSampleCount` 使用多重采样 Renderbuffer 并
-  `BlitFramebuffer` 解析），每帧 `glReadPixels(BGRA)` 到 `WriteableBitmap(Bgr32)` 后作 Y 翻转
-  绘制；尺寸/DPI 变化重建渲染目标，`Unloaded` 释放 GL 资源。`Initialize`/`LoadImageFromStream`/
-  `PresentDrawCommandList` 前确保上下文为当前。
-- 宿主持续渲染：新增 `PortableRenderControlRegistry`（弱引用登记、按 `Window.GetWindow` +
-  `ProGpuWpfDiagnostics.TryGetWindowHost` 匹配宿主），`SkiaRenderControlBase` 与
-  `PortableOpenGLRenderControl` 均注册其中；LibreWPF 宿主更新滴答根据注册表判断持续渲染并只
-  失效当前宿主可见控件，原生 WPF 仍走 `CompositionTarget.Rendering`。
-- Skia OpenGL 后端：`RenderBackendTypeSupport` 按平台 `#if WINDOWS` 判断——Windows 上 LibreWPF
-  仅禁用依赖 `D3DImage`/HWND 的 DirectX/DirectX12，CPU/OpenGL 可用；非 Windows 返回 CPU/OpenGL。
-  `DefaultSkiaDrawingManagerImpl.RefreshBackendType` 改用 `RenderBackendTypeSupport.IsAvailable`
-  按可用性回退 CPU；`SkiaRenderControl_OpenGL` 在每次 `OnRender` 调用 `oglContext.MakeCurrent()`，
-  避免与其他 WGL 上下文交叉后 GL 调用丢失上下文。`OpenGLDrawCommandListReplay` 增加 `initialized`
-  标志，初始化失败时 `Dispose()` 回滚静态字段并允许后续重试，避免半初始化 NRE。
-- 验证：`dotnet build OngekiFumenEditor.sln -c Release --no-restore` 0 error（68 个既有警告）。
-  Debug 构建后台离屏（`-10000,-10000`，`ShowWindow(SW_SHOWNOACTIVATE)`，不抢焦点）打开带音频
-  的 `fixture.nyagekiProj`，均到达 `Editor loading session finished: Ready` 且 `PrintWindow`
-  截图正常：
-  - OpenGL 管理器（4.5 Core，MSAA 0）：日志 `Prepare OpenGL version : 4.5`，首帧就绪约 0.3s；
-  - OpenGL 管理器 MSAA 4：`OpenGLContext.Samples: 4`，渲染正常；
-  - `GraphicsCompatability=true`：请求 3.3 Compatibility，驱动返回 4.6 兼容上下文，渲染正常；
-  - Skia `SkiaRenderBackend=OpenGL`：日志 `Skia Drawing Manager initialized successfully,
-    backendType:OpenGL`，未回落 CPU，纹理创建与截图正常；
-  - Release 构建 OpenGL 管理器再次冒烟：`OpenGL Drawing Manager initializing...` →
-    `initialized successfully` → `Editor loading session finished: Ready`，离屏 1600x920
-    `PrintWindow` 画面正常。
-  默认输出 `config.json` 已恢复 `Skia`/`CPU`；非 Windows 分支（OpenTK `NativeWindow`/GLFW）
-  未在 Windows 主机运行验证。
+- 渲染器切换：删除 `OngekiFumenEditor/Kernel/Graphics/Skia/`、`Kernel/Graphics/OpenGL/`、
+  `Kernel/Graphics/Text/SkiaFontFallback.cs` 与 `PortableRenderControlRegistry`；新增
+  `Kernel/Graphics/ProGPU/` 下的 `ProGPURenderManagerImpl`（`Name="ProGPU"`）、`ProGPURenderContext`、
+  `ProGPURenderControl`、`ProGPUDrawCommandListReplay`、`ProGPUImage`、`ProGPUStringDrawing` 与离屏
+  lane/context/adapter。系统字体枚举改用 `ProGPU.Text.FontManager.Default`；移除 OpenTK、Vortice
+  D3D 互操作与 `SkiaSharp.Views.WPF`，仅保留 `SkiaSharp` 供既有图像工具/像素比较测试。
+- 画布呈现：每个 ProGPU 控件持有 `Rgba8Unorm` 预乘 `GpuTexture`，通过
+  `Compositor.RenderOffscreen` 把回放后的 `DrawingVisual` 渲染进纹理，再经
+  `PortableNativeImageSourceFactory`（`IProGpuContextTextureLeaseSource`/
+  `IProGpuInvalidatingTextureSource`）零拷贝呈现；无 `WriteableBitmap` 回读、无 WPF/GL 原生窗口
+  互操作。文本使用 `TextLayout`/`TtfFont`；高亮通过 `ApplyGaussianBlur` + `WpfShaderEffect`
+  预计算缓存，失败记录 `ProGPU highlight shader failed: ...` 并回退基础纹理。
+- 帧率问题根因：`LibreWpfPortableHostBootstrap` 在每个宿主更新滴答同步执行
+  `Flush("Background", 8ms)`，而 WPF 侧存在持续渲染工作（`AudioPlayerToolViewer` 的
+  `CompositionTarget.Rendering` 与 UI 失效会不断重排/重绘），导致主线程每帧被 Dispatcher 刷新
+  占用多毫秒；打开性能面板等次要窗口时又因事件驱动宿主 `DoEvents()` 阻塞而进一步掉帧。
+- 修复：
+  - 画布改为宿主 tick 驱动：`ProGPURenderControl.RenderFromHostTick` 直接调用
+    `IRenderContext.RenderFrame` 更新共享 `GpuTexture`，仅在尺寸/ImageSource 变化时
+    `InvalidateVisual`，稳态不再逐帧触发 WPF retained visual 重绘/重放；`OnRender` 仍负责把最新纹理
+    绘制到 WPF 场景，纹理更新后宿主下一帧即可呈现。
+  - `LibreWpfPortableHostBootstrap` 可见窗口不再逐帧阻塞 `Flush`；每个宿主 tick 对所有可见次要
+    窗口宿主执行非阻塞 `DoEvents()` 泵送（调用期间临时把 Silk 窗口 `IsEventDriven` 置 `false` 并恢复，
+    避免事件驱动等待阻塞主循环），保证次要窗口在布局、定时器与失效后都能及时呈现，主窗口最小化时
+    同样生效；WPF Dispatcher 由原生消息泵与非阻塞宿主泵送驱动，不额外启动后台唤醒 Timer。最小化
+    宿主保留每 32 tick 的 8ms bounded flush 以兼容加载对话框。
+  - 播放进度不再依赖 WPF `CompositionTarget.Rendering`：`AudioPlayerToolViewerViewModel` 在运行期
+    订阅编辑器 `IRenderContext.OnRender`，根据 `RenderContext` 属性变化重新绑定；编辑器
+    `RenderContext` 属性改为通知式属性，随上下文创建/释放更新订阅，避免 WPF 进入持续渲染循环。
+- 验证：`dotnet build OngekiFumenEditor/OngekiFumenEditor.csproj -c Debug`、`dotnet build
+  OngekiFumenEditor.sln -c Release`（25 个既有警告）、`OngekiFumenEditor.Benchmark` Release（34 个
+  既有警告）均 0 error；`tests/bullet-placement --rendering-only`（Release）、`grid-placement` 262、
+  `soflan-group-tree` 290、`hit-ranges` 几何、`sixlabors-removal` 47 通过；MCP e2e `1237/1238`
+  （唯一失败为既有 `SoflanPatternMissingForIdleArea` 基线）。后台 Release 实例打开
+  `fixture.nyagekiProj` 并播放/滚动/打开性能面板时主编辑区稳态约 60–64fps（通过宿主
+  `PresentedFrameCount` 采样面板打开态为约 64fps），面板可正常显示并在关闭/重开编辑器后正确刷新
+  空态/有上下文内容，且不拖慢主窗口；选中 Tap 后高亮像素正确更新；外部 `WM_NULL` ping 0–16ms；
+  最小化实例 `openFast` 约 0.3s 完成。临时性能统计与探测脚本已清理，最终测试实例已停止。
+
+### 2026-12-18：修复最小化后从任务栏恢复窗口时渲染停止（黑屏）
+
+- 现象：通过标题栏最小化按钮最小化编辑器窗口后，经任务栏或 OS 级 `ShowWindow(SW_RESTORE)` 恢复，画布变黑且不再更新。
+- 根因：标题栏最小化把 WPF `Window.WindowState` 设为 `Minimized`，经 `PortableWindowActivationService.SetWindowState` →
+  `ProGpuWpfWindowHost.SetWindowState` 将宿主缓存 `_windowState` 设为 `Minimized`。经任务栏/OS 恢复只改变 GLFW 原生窗口状态；
+  `SilkNetWpfWindowEventService`/`ProGpuWpfWindowHost` 未订阅 `IWindow.StateChanged`，WPF `WindowState` 与宿主
+  `_windowState` 停留在 `Minimized`。`ShouldPumpNativeRender()` 与 `ContinuousRenderScheduler.IsContinuousRenderActive`
+  因此永久为 false，`DoRender` 不再执行，恢复后的 swapchain 无新帧而显示黑屏。
+- 修复：`OngekiFumenEditor/Utils/LibreWpfPortableHostBootstrap.cs` 的 `BoundedDispatcherFlushBridge` 在首次宿主 tick 订阅
+  `SilkWindow`（`Silk.NET.Windowing.IWindow`）的 `StateChanged` 事件；原生状态为 `Normal`/`Maximized` 且 WPF/宿主仍为
+  `Minimized` 时，在 Dispatcher 上同步 WPF `WindowState`（沿 `_OnWindowStateChanged` →
+  `PortableWindowActivationService.SetWindowState` → `Host.SetWindowState` → `RequestRenderAndWakeNativeLoop` 恢复），
+  必要时直接调用 `Host.SetWindowState`；宿主释放时取消订阅。未改动 `Dependences/LibreWPF` 子模块。
+- 验证：`dotnet build OngekiFumenEditor/OngekiFumenEditor.csproj -c Debug --no-restore` 0 error；Debug 实例打开
+  `tests/mcp-e2e/.tmp/fixture.nyagekiProj`（Ready），运行期脚本将 `Application.Current.MainWindow.WindowState` 设为
+  `Minimized`（WPF/宿主均为 Minimized，`PresentedFrameCount` 停在 2），再用 Win32 `ShowWindow(SW_RESTORE)` 模拟任务栏恢复：
+  WPF/宿主状态自动回到 Normal，`PresentedFrameCount` 在 0.8s 间隔采样为 396 → 450 → 504（约 67fps），`SkippedFrameCount=0`。
+
+### 2026-12-18：修复拉伸窗口后最小化/恢复时尺寸回退到 1000x800
+
+- 现象：拖动调整主窗口尺寸（如宽度 1000、高度拉伸到工作区高度 1032）后点最小化，再从任务栏或 Alt+Tab 恢复，
+  窗口会回退到 1000x800（Gemini 主窗口的默认 `MainWindowRectWidth/Height`）。
+- 根因：LibreWPF 便携模式下原生拖拽 resize 只更新 PresentationSource 与 `ActualWidth/ActualHeight`，不经过
+  HwndSource 的 `WM_SIZE` 路径；`MainWindowView` 的 `Width/Height` 又 TwoWay 绑定到 `MainWindowViewModel`
+  （默认 1000x800），导致 `Window.Width/Height` DP 停留在旧值。窗口从最小化恢复时 WPF 再次按旧 DP 应用客户端尺寸，
+  把窗口拉回 1000x800。
+- 修复：`OngekiFumenEditor/Utils/LibreWpfPortableHostBootstrap.cs` 的 `BoundedDispatcherFlushBridge` 在每个宿主 tick
+  执行 `SynchronizeWpfOuterSizeFromNative()`：仅当 WPF/宿主窗口均为 `Normal`、可见且 Silk 原生状态为 `Normal` 时，
+  等待 `ActualWidth/ActualHeight` 连续两 tick 稳定后，将偏差 >0.5 的 WPF `Window.Width/Height` 同步为实际外框尺寸
+  （经 TwoWay 绑定回写到视图模型与退出保存值）；若同步触发客户区尺寸变化，则用原 `host.Width/Height` 恢复宿主客户区。
+- 验证：`dotnet build OngekiFumenEditor/OngekiFumenEditor.csproj -c Debug --no-restore` 0 error；Debug 实例打开
+  `fixture.nyagekiProj`，原生调整到 1000x1032 与 1200x900 后 WPF `Width/Height`、VM 绑定值与宿主尺寸一致；点击标题栏
+  最小化按钮再经原生恢复，窗口保持 1200x900，状态 `Normal`，`PresentedFrameCount` 4675→4729 持续增长。
