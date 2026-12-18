@@ -49,8 +49,11 @@ namespace OngekiFumenEditor.Modules.AudioPlayerToolViewer.ViewModels
         private readonly TextureInstance[] waveformBlockInstance = new TextureInstance[1];
         private readonly List<LineVertex> cachedLeftMarkerList = new(2);
         private readonly List<LineVertex> cachedTrailingMarkerList = new(3);
+        private readonly List<LineVertex> cachedBlockBakePoints = new(4096);
 
         private IOffscreenRenderContext blockRenderOffscreenContext;
+        private IRenderManagerImpl blockRenderOffscreenOwnerImpl;
+        private int activeBlockRenderId;
         private int waveformBlockGeneration;
         private int waveformVisibleBlockFrom;
         private int waveformVisibleBlockTo;
@@ -99,11 +102,42 @@ namespace OngekiFumenEditor.Modules.AudioPlayerToolViewer.ViewModels
 
             InvalidateWaveformBlocks();
             FlushPendingBlockDisposal();
+            ReleaseBlockOffscreenContext(waitSynchronously: true);
+        }
 
-            // 在途烘焙的离屏上下文必须结束：控件不再渲染后，GL 后端不会再有帧来 drain 挂起的请求。
-            var inFlight = blockRenderOffscreenContext;
+        private void ReleaseBlockOffscreenContext(bool waitSynchronously)
+        {
+            var existing = blockRenderOffscreenContext;
             blockRenderOffscreenContext = null;
-            inFlight?.Dispose();
+            blockRenderOffscreenOwnerImpl = null;
+            if (existing is null)
+                return;
+
+            if (waitSynchronously)
+                existing.Dispose();
+            else
+                _ = Task.Run(existing.Dispose);
+        }
+
+        private IOffscreenRenderContext GetOrCreateBlockOffscreenContext(int deviceWidth, int deviceHeight)
+        {
+            if (blockRenderOffscreenContext is { IsDisposed: false } existing &&
+                ReferenceEquals(blockRenderOffscreenOwnerImpl, renderImpl) &&
+                existing.Options.Width == deviceWidth &&
+                existing.Options.Height == deviceHeight)
+            {
+                return existing;
+            }
+
+            ReleaseBlockOffscreenContext(waitSynchronously: false);
+            var created = renderImpl.CreateOffscreenToImage(new OffscreenRenderOptions
+            {
+                Width = deviceWidth,
+                Height = deviceHeight,
+            });
+            blockRenderOffscreenContext = created;
+            blockRenderOffscreenOwnerImpl = renderImpl;
+            return created;
         }
 
         /// <summary>把全部缓存图块标记为作废（缩放、尺寸、音频、峰值数据等变化时调用）。</summary>
@@ -221,7 +255,8 @@ namespace OngekiFumenEditor.Modules.AudioPlayerToolViewer.ViewModels
                     return;
 
                 blockRenderInFlight = true;
-                _ = RenderWaveformBlockAsync(index, spanMs, peakData);
+                var opId = ++activeBlockRenderId;
+                _ = RenderWaveformBlockAsync(opId, index, spanMs, peakData);
             }
         }
 
@@ -254,10 +289,9 @@ namespace OngekiFumenEditor.Modules.AudioPlayerToolViewer.ViewModels
         }
 
         /// <summary>离屏烘一块波形图块；失败只记日志、不写缓存，视图继续走整帧回退路径。</summary>
-        private async Task RenderWaveformBlockAsync(int index, float spanMs, PeakPointCollection peakData)
+        private async Task RenderWaveformBlockAsync(int opId, int index, float spanMs, PeakPointCollection peakData)
         {
             var generation = waveformBlockGeneration;
-            IOffscreenRenderContext offscreen = null;
 
             try
             {
@@ -267,12 +301,7 @@ namespace OngekiFumenEditor.Modules.AudioPlayerToolViewer.ViewModels
                 var deviceWidth = Math.Max(1, (int)MathF.Ceiling(logicalWidth * renderScaleX));
                 var deviceHeight = Math.Max(1, (int)MathF.Ceiling(viewHeight * renderScaleY));
 
-                offscreen = renderImpl.CreateOffscreenToImage(new OffscreenRenderOptions
-                {
-                    Width = deviceWidth,
-                    Height = deviceHeight,
-                });
-                blockRenderOffscreenContext = offscreen;
+                var offscreen = GetOrCreateBlockOffscreenContext(deviceWidth, deviceHeight);
 
                 using var builder = renderImpl.CreateDrawCommandListBuilder();
                 builder.SetCleanColor(WaveformViewCleanColor);                        // 与视图同底色：图块不透明，内容与实时绘制一致
@@ -282,7 +311,8 @@ namespace OngekiFumenEditor.Modules.AudioPlayerToolViewer.ViewModels
                 builder.SetCurrentRect(new VisibleRect(new Vector2(logicalWidth, 0), new Vector2(0, viewHeight)));
                 builder.SetCurrentModelMatrix(Matrix4x4.Identity);
 
-                var points = new List<LineVertex>(4096);                               // 本方法私有
+                var points = cachedBlockBakePoints;
+                points.Clear();
                 builder.PushModelMatrix(Matrix4x4.CreateScale(1, WaveformVecticalScale, 1f));
                 WaveformGeometry.BuildBody(points, peakData,
                     TimeSpan.FromMilliseconds(startMs - bleedMs), TimeSpan.FromMilliseconds(startMs + spanMs + bleedMs),
@@ -318,13 +348,8 @@ namespace OngekiFumenEditor.Modules.AudioPlayerToolViewer.ViewModels
             }
             finally
             {
-                if (ReferenceEquals(blockRenderOffscreenContext, offscreen))
-                {
-                    blockRenderOffscreenContext = null;
+                if (activeBlockRenderId == opId)
                     blockRenderInFlight = false;
-                }
-
-                offscreen?.Dispose();
             }
         }
 

@@ -93,6 +93,8 @@ namespace OngekiFumenEditor.Modules.AudioPlayerToolViewer.ViewModels
                 case nameof(Properties.AudioPlayerToolViewerSetting.WaveformMarkerLineWidth):
                 case nameof(Properties.AudioPlayerToolViewerSetting.EnableWaveformBlockPrerender):
                     InvalidateWaveformBlocks();
+                    if (!EnableWaveformBlockPrerender)
+                        ReleaseBlockOffscreenContext(waitSynchronously: false);
                     break;
             }
         }
@@ -587,6 +589,7 @@ namespace OngekiFumenEditor.Modules.AudioPlayerToolViewer.ViewModels
 
             waveformRenderActive = false;
             InvalidateWaveformBlocks();
+            ReleaseBlockOffscreenContext(waitSynchronously: false);
 
             var context = RenderContext;
             if (context is null)
