@@ -688,3 +688,21 @@ git show -s --format='%h %ad %s%n%p' --date=iso <mergeCommit>      # 同步 merg
 - 验证：`dotnet build OngekiFumenEditor/OngekiFumenEditor.csproj -c Debug --no-restore` 0 error；实例打开 `fixture.nyagekiProj`，原生调整到 1000x1032 与 1200x900 后 WPF/VM/宿主尺寸一致；标题栏最小化→原生恢复后保持 1200x900，状态 `Normal`，`PresentedFrameCount` 4675→4729 增长。
 - 文档：`OngekiFumenEditor/docs/librewpf-progpu-port-2026-12-15.md` 新增同节记录。
 - Avalonia：本次未移植，不改变现有同步点 `8b2940785`。
+
+## 2026-12-19：ProGPU/LibreWPF 五项性能与架构优化及回归基准验证（WPF/Gemini）
+
+- 离屏渲染与波形图块（`ProGPUOffscreenRenderLane` / `ProGPUOffscreenRenderContext` / `ProGPUImage` / `AudioPlayerToolViewerViewModel.WaveformBlocks`）：`ReleaseTarget` 改为单向异步投递消除 UI 线程阻塞；离屏通道优先借用活动窗口宿主 `WgpuContext` 直接产出零回读 GPU 纹理 `ProGPUImage`（按需惰性 `ReadPixels`），无宿主时按 `(width,height)` 池化复用回读目标纹理；`WaveformBlocks` 复用同尺寸离屏上下文与顶点缓冲；`ProGPUImage` 立即释放高斯模糊中间纹理、量化 `sigma` 并限制缓存上限、清扫已释放 `WgpuContext`；`ProGPURenderManagerImpl.Term()` 补齐终止标志防止退出后重建后台线程。
+- 文本测量与绘制（`ProGPUStringDrawing`）：修正默认回退字体家族拼写 `"consola"` → `"Consolas"`，移除每次 `MeasureString`/`Draw` 前对系统全量字体的线性扫描与 `.ToLower()` 字符串分配，监听 `ProgramSetting` 缓存字体与抗锯齿配置并使用无锁并发字典缓存字体解析、字形边界与画刷。
+- 命令列表回放（`ProGPUDrawCommandListReplay` / `ProGPURenderControl`）：按控件与离屏通道复用 `ProGPUDrawCommandListReplay` 实例及内部缓冲/画刷/画笔缓存；`BuildLineSegments` 过滤全透明桥接段；非虚线实线走零分配 `DrawLine`/`DrawPolyline`（直接写入 `SceneDrawingContext.PointBuffer`）；多段渐变折线（≥64 段）走 16 位索引抗锯齿 `VertexMesh2D` 单次提交；`DrawBeam` 消除每帧单元素 `TexturePatch[]` 分配。
+- 宿主循环与窗口句柄去反射（`LibreWpfPortableHostBootstrap` / Gemini `PortableWindow`）：`BoundedDispatcherFlushBridge` 与窗口选项属性改为构造期缓存强类型 `Delegate` / 编译表达式树，`SilkWindow.IsEventDriven` 改为接口直调；`PortableWindow.GetHandle()` 优先返回 `subclassedHandle` 并静态编译访问链委托。
+- 启动期 MEF 扫描与 `.nyageki` 后台解析（Gemini `AppBootstrapper` / `DefaultNyagekiFumenParser`）：MEF 目录扫描前使用 `PEReader`/`MetadataReader` 过滤无元数据原生库、资源卫星库与不引用 `System.ComponentModel.Composition`/`Gemini`/宿主程序集的非插件库，避免父工作目录递归误扫；`.nyageki` 解析移入 `Task.Run` 线程池配合 `SuppressUIThreadMarshaling()`，消除同步 `StreamReader` 命中对 UI 线程的阻塞。
+- 实测性能与回归验证（专项套件 `tests/progpu-perf-optimization-check/` 26/26 通过）：竞争态离屏 `Dispose()` 耗时 `8.017 ms → 0.002 ms`；20 块 `2050x320` 波形离屏耗时 `55.24 ms → 29.72 ms`（无头池化 `42.59 ms`）、分配 `63.24 MB → 17.6 KB`（共享设备零回读图块与无头图块逐像素 0 差异）；默认 `MeasureString` 耗时 `25614.8 ns → 2341.6 ns`（自定义字体稳态 `251.0 ns`）、分配 `18408.9 B/op → 0 B/op`；`1280x720` 标准帧合成命令 `648 → 449`、CPU 回放 `876.4 us → 371.3 us`、每帧分配 `1.23 MB → 44.2 KB`、与基线逐像素 0 差异（`diffPx=0, maxDelta=0`）；800 段渐变帧合成命令 `800 → 1`、分配 `404.9 KB → 182.6 KB`（像素差异 `0.0020%`）；宿主 `RenderWakeup` 分配 `104 B/op → 0 B/op`，`PortableWindow.GetHandle` `448.8 ns (72 B/op) → 2.1 ns (0 B/op)`；启动 MEF 扫描 `3603.83 ms (23 异常) → 185.01 ms (0 异常)`（516 个部件一致，动态生成子目录第三方插件验证可发现）；621 KB `.nyageki` 解析期间 UI 线程最大停顿 `386.30 ms → 6.47 ms`。`OngekiFumenEditor.sln` Release、主项目 Debug、`Benchmark` Release 均 0 error；`bullet-placement --rendering-only`、`grid-placement` 262/262、`soflan-group-tree` 290/290、`hit-ranges`、`sixlabors-removal` 47/47 全部通过；后台最小化真实 Release 实例 MCP `openProject(fixture.nyagekiProj)` 耗时 `814 ms`，日志 0 错误/异常。
+- 文档：`OngekiFumenEditor/docs/librewpf-progpu-port-2026-12-15.md` 新增同节记录。
+- Avalonia：本次仅修改 WPF 树与 `Dependences/gemini` 子模块，Avalonia 树未处理（其渲染/宿主/解析器结构独立），不改变现有同步点 `8b2940785`。
+
+## 2026-12-19：`PortableWindowPlacementStore` 改为 `Gemini.Properties.Settings` 配置读写（WPF/Gemini）
+
+- 背景：`Dependences/gemini` 子模块中的 `PortableWindowPlacementStore` 原先单独在 `%LOCALAPPDATA%\OngekiFumenEditor\portable-window-placements.txt` 读写独立文本文件，既反向硬编码了宿主应用名，也与 `Gemini` 自身的 `ApplicationSettingsBase` 配置体系割裂。
+- 改造：参照 `Gemini` 对 `LanguageCode` / `MainWindowRect*` 的配置读写方式，在 `Gemini/Properties/Settings.settings`、`Settings.Designer.cs`、`app.config` 新增用户作用域字符串配置项 `PortableWindowPlacements`，将 `PortableWindowPlacementStore` 改为直接通过 `Settings.Default.PortableWindowPlacements` 与 `Settings.Default.Save()` 读写窗口位置（变更对比去重，外部配置重载自动刷新内存缓存），彻底移除独立 `.txt` 文件与 `LocalApplicationData` 硬编码路径。在 `OngekiFumenEditor` 中由既有 `ApplicationSettingsBaseInjector` 自动注入 `OverlayJsonSettingsProvider`，窗口位置统一落盘到便携 `config.json` 的 `Gemini.Properties.Settings.PortableWindowPlacements` 节点，宿主无需额外胶水代码。
+- 验证：`OngekiFumenEditor.sln` Release 构建 0 error；`tests/progpu-perf-optimization-check` 验证 `PortableWindowPlacements` 属性注册、`OverlayJsonSettingsProvider` 注入、`config.json` 落盘一致性、特殊字符键名往返与外部修改自动失效缓存，全套断言通过。
+- Avalonia：Avalonia 树不使用 `Gemini` / `PortableWindow`，本次未修改 `Avalonia/` 业务代码，不改变现有同步点 `8b2940785`。

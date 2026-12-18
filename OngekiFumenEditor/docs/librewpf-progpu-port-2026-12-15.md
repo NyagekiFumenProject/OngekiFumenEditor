@@ -498,3 +498,35 @@ LibreWPF preview.69 的 `ManagedPortable` 在 Windows 上默认走 SDK 原生 WP
 - 验证：`dotnet build OngekiFumenEditor/OngekiFumenEditor.csproj -c Debug --no-restore` 0 error；Debug 实例打开
   `fixture.nyagekiProj`，原生调整到 1000x1032 与 1200x900 后 WPF `Width/Height`、VM 绑定值与宿主尺寸一致；点击标题栏
   最小化按钮再经原生恢复，窗口保持 1200x900，状态 `Normal`，`PresentedFrameCount` 4675→4729 持续增长。
+
+### 2026-12-19：ProGPU/LibreWPF 五项性能与架构优化及基准验证
+
+1. **离屏渲染通道非阻塞释放、目标池化与共享设备零回读**：
+   - `ProGPUOffscreenRenderLane.ReleaseTarget` 改为单向异步入队，移除调用线程 `ManualResetEventSlim.Wait()` 同步等待；
+   - 活动窗口设备可用时离屏通道借用共享 `WgpuContext`，直接输出 GPU 纹理支撑的 `ProGPUImage`（按需惰性 `ReadPixels`），免除 `ReadPixels` + LOH `byte[]` + `WritePixels` 往返；无窗口设备时按 `(width, height)` 池化复用回读目标纹理；
+   - `AudioPlayerToolViewerViewModel.WaveformBlocks` 复用同尺寸 `IOffscreenRenderContext` 与顶点列表；`ProGPUImage` 立即释放高斯模糊中间纹理并限制高亮缓存容量、清扫失效 `WgpuContext`；`ProGPURenderManagerImpl.Term()` 增加终止门控。
+2. **`ProGPUStringDrawing` 字体解析去扫描与无锁缓存**：
+   - 修正默认回退字体名 `"consola"` → `"Consolas"`，移除每次测量/绘制前遍历全部系统字体的 `GetDefaultHandle()` 与 `.ToLower()` 分配；
+   - 通过 `ProgramSetting` 事件缓存字体与抗锯齿开关，使用并发字典缓存字体匹配、文本布局边界与画刷。
+3. **`ProGPUDrawCommandListReplay` 实例复用与零分配折线/索引渐变网格**：
+   - 控件与离屏通道各自复用 `ProGPUDrawCommandListReplay` 及画刷/画笔缓存；
+   - `BuildLineSegments` 过滤双端 `alpha <= 0` 的透明桥接段；实线折线直接走 `DrawLine` / `SceneDrawingContext.PointBuffer` + `DrawPolyline` 零分配路径；≥64 段的连续渐变折线走 16 位索引抗锯齿 `VertexMesh2D` 单次提交。
+4. **60Hz 宿主桥接与 `PortableWindow.GetHandle` 去反射**：
+   - `LibreWpfPortableHostBootstrap` 将属性 setter、宿主方法与字段读取编译为强类型委托，`SilkWindow.IsEventDriven` 改为接口直调；
+   - Gemini `PortableWindow.GetHandle()` 优先返回 `subclassedHandle` 并缓存编译表达式访问链。
+5. **启动期 MEF PE 元数据预筛与 `.nyageki` 后台解析**：
+   - Gemini `AppBootstrapper` 使用 `PEReader`/`MetadataReader` 跳过原生 DLL、`.resources.dll` 及未引用 `System.ComponentModel.Composition`/`Gemini`/宿主程序集的非插件 DLL，并避免父工作目录递归扫描；
+   - `DefaultNyagekiFumenParser.DeserializeAsync` 移入 `Task.Run` 线程池配合 `SuppressUIThreadMarshaling()`。
+6. **基准与回归验证**（`tests/progpu-perf-optimization-check` 26/26 通过）：
+   - 竞争态离屏 `Dispose()`：`8.017 ms → 0.002 ms`；20 块 `2050x320` 波形烘焙：`55.24 ms → 29.72 ms`（无头池化 `42.59 ms`）、分配 `63.24 MB → 17.6 KB`，与无头回读逐像素 0 差异；
+   - `MeasureString`（默认空字体）：`25614.8 ns (18408.9 B/op) → 2341.6 ns (0 B/op)`，自定义未知字体稳态 `251.0 ns (0 B/op)`；
+   - `1280x720` 标准帧：合成命令 `648 → 449`、CPU 回放 `876.4 us → 371.3 us`、分配 `1.23 MB/f → 44.2 KB/f`，与基线逐像素 0 差异（`diffPx=0`）；800 段渐变帧：命令 `800 → 1`、分配 `404.9 KB/f → 182.6 KB/f`（像素差 `0.0020%`）；
+   - 宿主 `RenderWakeup`：`641.3 ns (104 B/op) → 400.0 ns (0 B/op)`；`PortableWindow.GetHandle`：`448.8 ns (72 B/op) → 2.1 ns (0 B/op)`；
+   - 启动 MEF 扫描：`3603.83 ms (23 异常) → 185.01 ms (0 异常)`，516 个部件与动态第三方子目录插件发现均通过；
+   - 621 KB `.nyageki` 解析期间 UI 线程最大停顿：`386.30 ms → 6.47 ms`；
+   - 既有回归 `bullet-placement --rendering-only`、`grid-placement` 262、`soflan-group-tree` 290、`hit-ranges`、`sixlabors-removal` 47 全部通过；后台最小化真实 Release 实例 MCP `openProject(fixture.nyagekiProj)` 耗时 `814 ms`，日志 0 错误。
+
+### 2026-12-19：`PortableWindowPlacementStore` 改为 `Gemini.Properties.Settings` 配置读写
+
+- `Dependences/gemini`：参照 `LanguageCode` 与 `MainWindowRect*` 的持久化方式，在 `Gemini.Properties.Settings`（`Settings.settings` / `Settings.Designer.cs` / `app.config`）新增用户配置项 `PortableWindowPlacements`；`PortableWindowPlacementStore` 改为直接读写 `Settings.Default.PortableWindowPlacements` 并调用 `Settings.Default.Save()`，移除独立 `%LOCALAPPDATA%\...\portable-window-placements.txt` 文件与硬编码目录名。
+- `OngekiFumenEditor`：依托既有的 `ApplicationSettingsBaseInjector` 自动将 `Gemini.Properties.Settings.Default` 接入 `OverlayJsonSettingsProvider`，各子窗口位置统一写入便携 `config.json`（`Gemini.Properties.Settings.PortableWindowPlacements`），无需额外路径配置代码。
