@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Windows;
+using LinqExpression = System.Linq.Expressions.Expression;
 using System.Windows.Media.ProGPU;
 using System.Windows.Media.ProGPU.Platform;
 using OngekiFumenEditor.Kernel.Graphics.ProGPU;
@@ -20,17 +21,28 @@ namespace OngekiFumenEditor.Utils
     /// </summary>
     internal static class LibreWpfPortableHostBootstrap
     {
-        private static readonly PropertyInfo CompositorOptionsProperty =
-            typeof(ProGpuWpfWindowOptions).GetProperty("CompositorOptions", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly Action<ProGpuWpfWindowOptions, CompositorOptions> SetCompositorOptions =
+            CreatePropertySetter<ProGpuWpfWindowOptions, CompositorOptions>("CompositorOptions");
 
-        private static readonly PropertyInfo SharedRenderDeviceOwnerProperty =
-            typeof(ProGpuWpfWindowOptions).GetProperty("SharedRenderDeviceOwner", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly Action<ProGpuWpfWindowOptions, ProGpuWpfWindowHost> SetSharedRenderDeviceOwner =
+            CreatePropertySetter<ProGpuWpfWindowOptions, ProGpuWpfWindowHost>("SharedRenderDeviceOwner");
 
         private static readonly FieldInfo UpdateTickEventField =
             typeof(ProGpuWpfWindowHost).GetField("UpdateTick", BindingFlags.Instance | BindingFlags.NonPublic);
 
         private static readonly FieldInfo RenderWakeupEventField =
             typeof(ProGpuWpfWindowHost).GetField("RenderWakeupRequested", BindingFlags.Instance | BindingFlags.NonPublic);
+
+        private static Action<TTarget, TValue> CreatePropertySetter<TTarget, TValue>(string propertyName)
+        {
+            var setter = typeof(TTarget)
+                .GetProperty(propertyName, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                ?.SetMethod;
+            if (setter is null)
+                return null;
+
+            return (Action<TTarget, TValue>)Delegate.CreateDelegate(typeof(Action<TTarget, TValue>), setter, throwOnBindFailure: false);
+        }
 
         [ModuleInitializer]
         internal static void Initialize()
@@ -75,17 +87,14 @@ namespace OngekiFumenEditor.Utils
         private static ProGpuWpfWindowHost CreatePortableWindowHost(object window)
         {
             var options = WpfPortableWindowActivation.CreateHostOptions(window);
-            if (CompositorOptionsProperty?.SetMethod is { } setter)
+            if (SetCompositorOptions is not null)
             {
                 // Native WPF hit-testing is the reference behavior for this application.
                 // Disabling the optional GPU hit-test index avoids its per-frame pipeline
                 // rebuilds and lets WPF walk the visual tree directly.
-                setter.Invoke(options, new object[]
-                {
-                    CompositorOptions.Default with { EnableGpuHitTesting = false }
-                });
+                SetCompositorOptions(options, CompositorOptions.Default with { EnableGpuHitTesting = false });
             }
-            if (SharedRenderDeviceOwnerProperty?.SetMethod is { } ownerSetter &&
+            if (SetSharedRenderDeviceOwner is not null &&
                 Application.Current?.MainWindow is { } mainWindow &&
                 !ReferenceEquals(window, mainWindow) &&
                 ProGpuWpfDiagnostics.TryGetWindowHost(mainWindow, out var ownerHost) &&
@@ -96,7 +105,7 @@ namespace OngekiFumenEditor.Utils
                 // pipelines on its first frame (seconds of UI freeze). Borrow the main
                 // window's live device, matching the supported popup-owner path, so
                 // secondary windows reuse the shared device pipeline caches.
-                ownerSetter.Invoke(options, new object[] { ownerHost });
+                SetSharedRenderDeviceOwner(options, ownerHost);
             }
 
             var host = new ProGpuWpfWindowHost(options);
@@ -232,29 +241,66 @@ namespace OngekiFumenEditor.Utils
         private sealed class BoundedDispatcherFlushBridge
         {
             private static readonly TimeSpan FlushBudget = TimeSpan.FromMilliseconds(8);
-            private static readonly PropertyInfo SilkWindowProperty =
-                typeof(ProGpuWpfWindowHost).GetProperty("SilkWindow", BindingFlags.Instance | BindingFlags.Public);
-            private static readonly PropertyInfo IsEventDrivenProperty = ResolveIsEventDrivenProperty();
+            private static readonly Func<ProGpuWpfWindowHost, SilkWindow> GetSilkWindow = CreateSilkWindowGetter();
+            private static readonly object StaticDelegatesGate = new();
+            private static Type s_cachedActivationType;
+            private static Func<object, bool> s_tryPromoteDispatcherTimers;
+            private static Func<object, string, TimeSpan?, bool> s_tryFlushDispatcherOperations;
+            private static Func<object, bool> s_isDisposedGetter;
             private static int s_pumpingSecondaryHosts;
 
-            private static PropertyInfo ResolveIsEventDrivenProperty()
+            private static Func<ProGpuWpfWindowHost, SilkWindow> CreateSilkWindowGetter()
             {
-                var type = SilkWindowProperty?.PropertyType;
-                if (type is null)
+                var getter = typeof(ProGpuWpfWindowHost)
+                    .GetProperty("SilkWindow", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                    ?.GetMethod;
+                if (getter is null)
                     return null;
 
-                var property = type.GetProperty("IsEventDriven", BindingFlags.Instance | BindingFlags.Public);
-                if (property is not null)
-                    return property;
+                return (Func<ProGpuWpfWindowHost, SilkWindow>)Delegate.CreateDelegate(
+                    typeof(Func<ProGpuWpfWindowHost, SilkWindow>),
+                    getter,
+                    throwOnBindFailure: false);
+            }
 
-                foreach (var candidate in type.GetInterfaces())
+            private static void EnsureStaticActivationDelegates(Type activationType)
+            {
+                if (ReferenceEquals(Volatile.Read(ref s_cachedActivationType), activationType))
+                    return;
+
+                lock (StaticDelegatesGate)
                 {
-                    property = candidate.GetProperty("IsEventDriven", BindingFlags.Instance | BindingFlags.Public);
-                    if (property is not null)
-                        return property;
-                }
+                    if (ReferenceEquals(s_cachedActivationType, activationType))
+                        return;
 
-                return null;
+                    var promoteMethod = activationType.GetMethod("TryPromoteDispatcherTimers", BindingFlags.Static | BindingFlags.NonPublic);
+                    if (promoteMethod is not null)
+                    {
+                        s_tryPromoteDispatcherTimers = (Func<object, bool>)Delegate.CreateDelegate(
+                            typeof(Func<object, bool>),
+                            promoteMethod,
+                            throwOnBindFailure: false);
+                    }
+
+                    var flushMethod = activationType.GetMethod("TryFlushDispatcherOperations", BindingFlags.Static | BindingFlags.NonPublic);
+                    if (flushMethod is not null)
+                    {
+                        s_tryFlushDispatcherOperations = (Func<object, string, TimeSpan?, bool>)Delegate.CreateDelegate(
+                            typeof(Func<object, string, TimeSpan?, bool>),
+                            flushMethod,
+                            throwOnBindFailure: false);
+                    }
+
+                    var disposedField = activationType.GetField("_isDisposed", BindingFlags.Instance | BindingFlags.NonPublic);
+                    if (disposedField is not null && disposedField.FieldType == typeof(bool))
+                    {
+                        var objParam = LinqExpression.Parameter(typeof(object), "activation");
+                        var fieldAccess = LinqExpression.Field(LinqExpression.Convert(objParam, activationType), disposedField);
+                        s_isDisposedGetter = LinqExpression.Lambda<Func<object, bool>>(fieldAccess, objParam).Compile();
+                    }
+
+                    Volatile.Write(ref s_cachedActivationType, activationType);
+                }
             }
 
             private static void PumpOtherVisibleHosts(ProGpuWpfWindowHost currentHost)
@@ -277,12 +323,12 @@ namespace OngekiFumenEditor.Utils
                             // calling DoEvents() while event-driven blocks in the native wait. Pump
                             // them non-blockingly each frame so WPF layout/invalidation updates land
                             // deterministically without stalling the main render loop.
-                            var window = SilkWindowProperty?.GetValue(activeHost);
-                            if (window is null)
+                            var silkWindow = GetSilkWindow?.Invoke(activeHost);
+                            if (silkWindow is null)
                                 continue;
-                            var wasEventDriven = IsEventDrivenProperty?.GetValue(window) is true;
+                            var wasEventDriven = silkWindow.IsEventDriven;
                             if (wasEventDriven)
-                                IsEventDrivenProperty.SetValue(window, false);
+                                silkWindow.IsEventDriven = false;
                             try
                             {
                                 activeHost.DoEvents();
@@ -290,7 +336,7 @@ namespace OngekiFumenEditor.Utils
                             finally
                             {
                                 if (wasEventDriven)
-                                    IsEventDrivenProperty.SetValue(window, true);
+                                    silkWindow.IsEventDriven = true;
                             }
                         }
                         catch (ObjectDisposedException)
@@ -310,11 +356,8 @@ namespace OngekiFumenEditor.Utils
             private readonly object activation;
             private readonly object window;
             private readonly ProGpuWpfWindowHost host;
-            private readonly MethodInfo scheduleDeferredHostInput;
-            private readonly MethodInfo tryCloseHostWhenWindowDisposed;
-            private readonly MethodInfo tryPromoteDispatcherTimers;
-            private readonly MethodInfo tryFlushDispatcherOperations;
-            private readonly FieldInfo isDisposedField;
+            private readonly Action scheduleDeferredHostInput;
+            private readonly Func<bool> tryCloseHostWhenWindowDisposed;
             private SilkWindow boundSilkWindow;
             private double lastOuterWidth = double.NaN;
             private double lastOuterHeight = double.NaN;
@@ -326,22 +369,30 @@ namespace OngekiFumenEditor.Utils
                 this.activation = activation;
                 this.window = window;
                 this.host = host;
-                scheduleDeferredHostInput = activationType.GetMethod(
+
+                EnsureStaticActivationDelegates(activationType);
+
+                var scheduleMethod = activationType.GetMethod(
                     "ScheduleDeferredHostInput", BindingFlags.Instance | BindingFlags.NonPublic);
-                tryCloseHostWhenWindowDisposed = activationType.GetMethod(
+                if (scheduleMethod is not null)
+                {
+                    scheduleDeferredHostInput = (Action)Delegate.CreateDelegate(
+                        typeof(Action), activation, scheduleMethod, throwOnBindFailure: false);
+                }
+
+                var closeMethod = activationType.GetMethod(
                     "TryCloseHostWhenWindowDisposed", BindingFlags.Instance | BindingFlags.NonPublic);
-                tryPromoteDispatcherTimers = activationType.GetMethod(
-                    "TryPromoteDispatcherTimers", BindingFlags.Static | BindingFlags.NonPublic);
-                tryFlushDispatcherOperations = activationType.GetMethod(
-                    "TryFlushDispatcherOperations", BindingFlags.Static | BindingFlags.NonPublic);
-                isDisposedField = activationType.GetField(
-                    "_isDisposed", BindingFlags.Instance | BindingFlags.NonPublic);
+                if (closeMethod is not null)
+                {
+                    tryCloseHostWhenWindowDisposed = (Func<bool>)Delegate.CreateDelegate(
+                        typeof(Func<bool>), activation, closeMethod, throwOnBindFailure: false);
+                }
             }
 
             public bool IsValid =>
                 tryCloseHostWhenWindowDisposed is not null &&
-                tryPromoteDispatcherTimers is not null &&
-                tryFlushDispatcherOperations is not null;
+                s_tryPromoteDispatcherTimers is not null &&
+                s_tryFlushDispatcherOperations is not null;
 
             public void OnHostUpdateTick(object sender, EventArgs e)
             {
@@ -355,11 +406,11 @@ namespace OngekiFumenEditor.Utils
                 try
                 {
                     EnsureNativeWindowStateSubscription();
-                    scheduleDeferredHostInput?.Invoke(activation, null);
+                    scheduleDeferredHostInput?.Invoke();
                     if (IsDisposed)
                         return;
 
-                    tryPromoteDispatcherTimers.Invoke(null, new object[] { window });
+                    s_tryPromoteDispatcherTimers(window);
                     if (TryCloseHostWhenWindowDisposed())
                         return;
 
@@ -395,7 +446,7 @@ namespace OngekiFumenEditor.Utils
                     return;
                 try
                 {
-                    tryPromoteDispatcherTimers.Invoke(null, new object[] { window });
+                    s_tryPromoteDispatcherTimers(window);
                     TryCloseHostWhenWindowDisposed();
                 }
                 catch (Exception ex)
@@ -410,8 +461,8 @@ namespace OngekiFumenEditor.Utils
 
             private void EnsureNativeWindowStateSubscription()
             {
-                if (SilkWindowProperty?.GetValue(host) is not SilkWindow silkWindow ||
-                    ReferenceEquals(silkWindow, boundSilkWindow))
+                var silkWindow = GetSilkWindow?.Invoke(host);
+                if (silkWindow is null || ReferenceEquals(silkWindow, boundSilkWindow))
                     return;
 
                 if (boundSilkWindow is not null)
@@ -549,16 +600,16 @@ namespace OngekiFumenEditor.Utils
             }
 
             private bool IsDisposed =>
-                isDisposedField?.GetValue(activation) is bool disposed && disposed;
+                s_isDisposedGetter is not null && s_isDisposedGetter(activation);
 
             private void Flush(string priority)
             {
-                tryFlushDispatcherOperations.Invoke(null, new object[] { window, priority, (TimeSpan?)FlushBudget });
+                s_tryFlushDispatcherOperations(window, priority, FlushBudget);
             }
 
             private bool TryCloseHostWhenWindowDisposed()
             {
-                return tryCloseHostWhenWindowDisposed.Invoke(activation, null) is bool closed && closed;
+                return tryCloseHostWhenWindowDisposed();
             }
         }
     }
