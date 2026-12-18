@@ -30,32 +30,35 @@ namespace OngekiFumenEditor.Parser.DefaultImpl.Nyageki
 
         public async Task<OngekiFumen> DeserializeAsync(Stream stream, CancellationToken cancellationToken = default)
         {
-            using var reader = new StreamReader(stream);
-
-            var fumen = new OngekiFumen();
-
-            using var suppressionScope = CommonPropertyChangedBase.SuppressUIThreadMarshaling();
-            var lineCount = 0;
-            while (true)
-            {
-                var line = await reader.ReadLineAsync();
-                if (line is null)
-                    break;
-
-                if ((++lineCount & 0xFF) == 0)
-                    cancellationToken.ThrowIfCancellationRequested();
-
-                var seg = line.Split(':', 2);
-                var commandName = seg[0].Trim();
-
-                if (commandParsers.TryGetValue(commandName, out var commandParser))
-                    commandParser.ParseAndApply(fumen, seg);
-            }
-
             cancellationToken.ThrowIfCancellationRequested();
 
-            fumen.Setup();
-            return fumen;
+            // Offload buffered line reading and model construction onto the thread pool (matching DefaultOngekiFumenParser)
+            // so synchronous StreamReader hits never stall the UI Dispatcher thread.
+            return await Task.Run(() =>
+            {
+                using var reader = new StreamReader(stream);
+                var fumen = new OngekiFumen();
+
+                using var suppressionScope = CommonPropertyChangedBase.SuppressUIThreadMarshaling();
+                var lineCount = 0;
+                string line;
+                while ((line = reader.ReadLine()) is not null)
+                {
+                    if ((++lineCount & 0xFF) == 0)
+                        cancellationToken.ThrowIfCancellationRequested();
+
+                    var seg = line.Split(':', 2);
+                    var commandName = seg[0].Trim();
+
+                    if (commandParsers.TryGetValue(commandName, out var commandParser))
+                        commandParser.ParseAndApply(fumen, seg);
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+
+                fumen.Setup();
+                return fumen;
+            }, cancellationToken);
         }
     }
 }
