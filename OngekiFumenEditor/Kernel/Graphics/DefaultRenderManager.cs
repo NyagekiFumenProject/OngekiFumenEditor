@@ -41,6 +41,8 @@ namespace OngekiFumenEditor.Kernel.Graphics
             var fallback = implments.FirstOrDefault(x => x.IsAvailable) ?? implments.FirstOrDefault();
             if (fallback is not null && preferred is not null && !preferred.IsAvailable)
                 Log.LogWarn($"Render manager '{preferred.Name}' is not available on this runtime; falling back to '{fallback.Name}'.");
+            else if (fallback is not null && preferred is null && !string.IsNullOrWhiteSpace(defaultName))
+                Log.LogWarn($"Render manager '{defaultName.Trim()}' was not found; falling back to '{fallback.Name}'.");
             return currentImpl = fallback;
         }
 

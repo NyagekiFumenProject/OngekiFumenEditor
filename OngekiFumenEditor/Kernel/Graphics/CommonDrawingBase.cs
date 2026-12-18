@@ -1,5 +1,4 @@
 using OngekiFumenEditor.Modules.FumenVisualEditor.Graphics.Drawing;
-using SkiaSharp;
 using System;
 using System.Collections.Generic;
 using System.Linq;

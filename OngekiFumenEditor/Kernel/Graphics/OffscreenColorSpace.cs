@@ -2,21 +2,20 @@ namespace OngekiFumenEditor.Kernel.Graphics
 {
     /// <summary>
     /// Color space of the offscreen target.
-    /// It takes effect on the Skia backend; the OpenGL backend does no color management (never enables <c>GL_FRAMEBUFFER_SRGB</c>),
-    /// where the value is only recorded in <see cref="IOffscreenRenderContext.Options"/> to keep the look consistent with on-screen GL rendering.
+    /// The ProGPU backend only supports <see cref="Srgb"/>; other values throw <see cref="System.NotSupportedException"/> at creation time.
     /// </summary>
     public enum OffscreenColorSpace
     {
         /// <summary>sRGB (the default).</summary>
         Srgb,
 
-        /// <summary>Linear sRGB transfer function.</summary>
+        /// <summary>Linear sRGB transfer function. Not supported by the ProGPU backend.</summary>
         SrgbLinear,
 
-        /// <summary>Display P3 gamut. The Skia backend builds it from the sRGB transfer function plus the Display P3 conversion matrix.</summary>
+        /// <summary>Display P3 gamut. Not supported by the ProGPU backend.</summary>
         DisplayP3,
 
-        /// <summary>No color space information (Skia: <c>null</c>).</summary>
+        /// <summary>No color space information. Not supported by the ProGPU backend.</summary>
         Null,
     }
 }

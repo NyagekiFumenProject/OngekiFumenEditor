@@ -296,6 +296,11 @@ public partial class FumenVisualEditorViewModel : PersistedDocument, ISchedulabl
         // 第一帧已进入渲染循环，编辑器加载流程据此判定「已就绪」。
         renderFirstFrameTaskSource.TrySetResult();
 
+        // 窗口最小化或加载对话框模态期间，渲染控件可能尚未获得正尺寸；
+        // 此时没有可绘制内容，直接跳过，等布局恢复并触发 SizeChanged 后再正常渲染。
+        if (!(ViewWidth > 0f) || !(ViewHeight > 0f))
+            return;
+
         //todo update() not should be in render loop
         using (EnterRenderDataWriteLock())
             OnEditorUpdate(ts);
@@ -738,7 +743,12 @@ public partial class FumenVisualEditorViewModel : PersistedDocument, ISchedulabl
 
     public TimeSpan ScheduleCallLoopInterval => TimeSpan.FromSeconds(1);
 
-    public IRenderContext RenderContext { get; private set; }
+    private IRenderContext renderContext;
+    public IRenderContext RenderContext
+    {
+        get => renderContext;
+        private set => Set(ref renderContext, value);
+    }
 
     public void OnSchedulerTerm()
     {

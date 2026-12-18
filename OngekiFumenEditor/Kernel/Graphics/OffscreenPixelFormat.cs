@@ -6,28 +6,28 @@ namespace OngekiFumenEditor.Kernel.Graphics
     /// </summary>
     public enum OffscreenPixelFormat
     {
-        /// <summary>Backend platform default format (Skia: <c>SKImageInfo.PlatformColorType</c>; OpenGL: RGBA8).</summary>
+        /// <summary>Backend platform default format (ProGPU: RGBA8).</summary>
         PlatformDefault,
 
         /// <summary>RGBA 8-8-8-8.</summary>
         Rgba8888,
 
-        /// <summary>BGRA 8-8-8-8. Not supported by the OpenGL backend (desktop core GL has no standard BGRA8 internal format).</summary>
+        /// <summary>BGRA 8-8-8-8. Not supported by the ProGPU backend.</summary>
         Bgra8888,
 
-        /// <summary>RGBA 10-10-10-2 (OpenGL: <c>GL_RGB10_A2</c>).</summary>
+        /// <summary>RGBA 10-10-10-2. Not supported by the ProGPU backend.</summary>
         Rgba1010102,
 
-        /// <summary>RGBA 16-bit half float. The OpenGL backend requires <c>EXT_color_buffer_float</c>.</summary>
+        /// <summary>RGBA 16-bit half float. Not supported by the ProGPU backend.</summary>
         RgbaF16,
 
-        /// <summary>RGBA 32-bit float. The OpenGL backend requires <c>EXT_color_buffer_float</c>.</summary>
+        /// <summary>RGBA 32-bit float. Not supported by the ProGPU backend.</summary>
         RgbaF32,
 
-        /// <summary>Single-channel 8-bit grayscale. Not supported by the OpenGL backend (R8 sampling only returns the red channel, which does not match grayscale semantics).</summary>
+        /// <summary>Single-channel 8-bit grayscale. Not supported by the ProGPU backend.</summary>
         Gray8,
 
-        /// <summary>Alpha channel only. Not supported by the OpenGL backend.</summary>
+        /// <summary>Alpha channel only. Not supported by the ProGPU backend.</summary>
         Alpha8,
     }
 }

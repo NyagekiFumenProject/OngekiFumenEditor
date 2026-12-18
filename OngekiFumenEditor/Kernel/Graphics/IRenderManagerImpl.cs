@@ -81,7 +81,6 @@ namespace OngekiFumenEditor.Kernel.Graphics
         /// <summary>
         /// Creates an offscreen render target (fixed size/format, not part of the control drawing cycle).
         /// The caller owns and must dispose the returned context.
-        /// The OpenGL backend requires an active GL control that is rendering, otherwise it throws <see cref="InvalidOperationException"/>.
         /// </summary>
         IOffscreenRenderContext CreateOffscreenToImage(OffscreenRenderOptions options);
 
@@ -89,8 +88,7 @@ namespace OngekiFumenEditor.Kernel.Graphics
         IOffscreenRenderContext CreateOffscreenToImage(int width, int height);
 
         /// <summary>
-        /// Shuts down the background resources owned by this backend (the Skia offscreen render lane thread, the OpenGL queued
-        /// requests and delayed deletion queue).
+        /// Shuts down the background resources owned by this backend (for example the ProGPU offscreen render lane thread).
         /// <b>Synchronous completion guarantee</b>: the implementation must perform all cleanup synchronously; by the time the
         /// returned Task completes (or before returning, for a synchronous implementation), every unfinished
         /// <see cref="IOffscreenRenderContext.RenderToImageAsync"/> task must have ended (with a result, exception or cancellation).

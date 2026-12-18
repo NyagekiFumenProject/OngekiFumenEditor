@@ -761,7 +761,7 @@ public class AppBootstrapper : Gemini.AppBootstrapper
         }
 
         // Must run first and finish synchronously: code after the first await in OnExit never runs before the process
-        // exits, so render backends close their background resources here (Skia lane, OpenGL queue and delayed deletions).
+        // exits, so render backends close their background resources here (ProGPU offscreen lane).
         foreach (var renderManagerImpl in IoC.GetAll<IRenderManagerImpl>())
         {
             try

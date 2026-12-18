@@ -6,8 +6,10 @@ using System.Threading;
 using System.Windows;
 using System.Windows.Media.ProGPU;
 using System.Windows.Media.ProGPU.Platform;
-using OngekiFumenEditor.Kernel.Graphics.Skia.RenderControls;
+using OngekiFumenEditor.Kernel.Graphics.ProGPU;
 using ProGPU.Scene;
+using SilkWindow = Silk.NET.Windowing.IWindow;
+using SilkWindowState = Silk.NET.Windowing.WindowState;
 
 namespace OngekiFumenEditor.Utils
 {
@@ -33,7 +35,7 @@ namespace OngekiFumenEditor.Utils
         [ModuleInitializer]
         internal static void Initialize()
         {
-            if (!LibreWpfRuntime.IsActive || !OperatingSystem.IsWindows())
+            if (!LibreWpfRuntime.IsActive)
                 return;
 
             // ProGPU preview.69 recreates GpuHitTestDeviceIndex whenever the composed
@@ -59,7 +61,8 @@ namespace OngekiFumenEditor.Utils
             // ships a DXC-capable WebGPU library and compiler beside it; preview.69's
             // window options do not expose Dx12CompilerOptions yet, so select DXC
             // through the environment before any device is created.
-            if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("PROGPU_DX12_SHADER_COMPILER")))
+            if (OperatingSystem.IsWindows() &&
+                string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("PROGPU_DX12_SHADER_COMPILER")))
                 Environment.SetEnvironmentVariable("PROGPU_DX12_SHADER_COMPILER", "dxc");
 
             ProGpuWpfNativeMediaServices.Initialize();
@@ -115,7 +118,7 @@ namespace OngekiFumenEditor.Utils
             private bool IsContinuousRenderActive =>
                 host.IsVisible &&
                 host.WindowState != ProGpuWpfWindowState.Minimized &&
-                SkiaRenderControlBase.HasActivePortableRenderControls(host);
+                ProGPURenderControl.HasActiveRenderControls(host);
 
             public bool HasPendingRenderRequest =>
                 IsContinuousRenderActive ||
@@ -206,7 +209,7 @@ namespace OngekiFumenEditor.Utils
 
             // ProGPU preview.69's default flush helper waits up to 250 ms for the
             // ApplicationIdle marker on every render wakeup, limiting the whole UI to a
-            // few frames per second. Keep dispatcher pumping but drive Skia invalidation
+            // few frames per second. Keep dispatcher pumping but drive ProGPU invalidation
             // from the host update tick and bound each flush to a short time slice.
             RemoveEventHandler(host, UpdateTickEventField, originalUpdateTick);
             RemoveEventHandler(host, RenderWakeupEventField, originalRenderWakeup);
@@ -229,6 +232,80 @@ namespace OngekiFumenEditor.Utils
         private sealed class BoundedDispatcherFlushBridge
         {
             private static readonly TimeSpan FlushBudget = TimeSpan.FromMilliseconds(8);
+            private static readonly PropertyInfo SilkWindowProperty =
+                typeof(ProGpuWpfWindowHost).GetProperty("SilkWindow", BindingFlags.Instance | BindingFlags.Public);
+            private static readonly PropertyInfo IsEventDrivenProperty = ResolveIsEventDrivenProperty();
+            private static int s_pumpingSecondaryHosts;
+
+            private static PropertyInfo ResolveIsEventDrivenProperty()
+            {
+                var type = SilkWindowProperty?.PropertyType;
+                if (type is null)
+                    return null;
+
+                var property = type.GetProperty("IsEventDriven", BindingFlags.Instance | BindingFlags.Public);
+                if (property is not null)
+                    return property;
+
+                foreach (var candidate in type.GetInterfaces())
+                {
+                    property = candidate.GetProperty("IsEventDriven", BindingFlags.Instance | BindingFlags.Public);
+                    if (property is not null)
+                        return property;
+                }
+
+                return null;
+            }
+
+            private static void PumpOtherVisibleHosts(ProGpuWpfWindowHost currentHost)
+            {
+                if (Interlocked.Exchange(ref s_pumpingSecondaryHosts, 1) != 0)
+                    return;
+
+                try
+                {
+                    foreach (var activeHost in WpfPortableWindowActivation.GetActiveHosts())
+                    {
+                        if (ReferenceEquals(activeHost, currentHost) ||
+                            !activeHost.IsVisible ||
+                            activeHost.WindowState == ProGpuWpfWindowState.Minimized)
+                            continue;
+
+                        try
+                        {
+                            // Secondary windows have no native loop of their own and are event-driven;
+                            // calling DoEvents() while event-driven blocks in the native wait. Pump
+                            // them non-blockingly each frame so WPF layout/invalidation updates land
+                            // deterministically without stalling the main render loop.
+                            var window = SilkWindowProperty?.GetValue(activeHost);
+                            if (window is null)
+                                continue;
+                            var wasEventDriven = IsEventDrivenProperty?.GetValue(window) is true;
+                            if (wasEventDriven)
+                                IsEventDrivenProperty.SetValue(window, false);
+                            try
+                            {
+                                activeHost.DoEvents();
+                            }
+                            finally
+                            {
+                                if (wasEventDriven)
+                                    IsEventDrivenProperty.SetValue(window, true);
+                            }
+                        }
+                        catch (ObjectDisposedException)
+                        {
+                        }
+                        catch (InvalidOperationException)
+                        {
+                        }
+                    }
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref s_pumpingSecondaryHosts, 0);
+                }
+            }
 
             private readonly object activation;
             private readonly object window;
@@ -238,6 +315,9 @@ namespace OngekiFumenEditor.Utils
             private readonly MethodInfo tryPromoteDispatcherTimers;
             private readonly MethodInfo tryFlushDispatcherOperations;
             private readonly FieldInfo isDisposedField;
+            private SilkWindow boundSilkWindow;
+            private double lastOuterWidth = double.NaN;
+            private double lastOuterHeight = double.NaN;
             private int isFlushing;
             private int updateTicks;
 
@@ -265,10 +345,16 @@ namespace OngekiFumenEditor.Utils
 
             public void OnHostUpdateTick(object sender, EventArgs e)
             {
-                if (IsDisposed || Interlocked.Exchange(ref isFlushing, 1) != 0)
+                if (IsDisposed)
+                {
+                    DetachNativeWindowStateSubscription();
+                    return;
+                }
+                if (Interlocked.Exchange(ref isFlushing, 1) != 0)
                     return;
                 try
                 {
+                    EnsureNativeWindowStateSubscription();
                     scheduleDeferredHostInput?.Invoke(activation, null);
                     if (IsDisposed)
                         return;
@@ -277,15 +363,19 @@ namespace OngekiFumenEditor.Utils
                     if (TryCloseHostWhenWindowDisposed())
                         return;
 
+                    SynchronizeWpfOuterSizeFromNative();
+
                     var updateTick = ++updateTicks;
                     if (host.IsVisible && host.WindowState != ProGpuWpfWindowState.Minimized)
                     {
-                        SkiaRenderControlBase.NotifyPortableHostRenderTick(host);
-                        Flush("Background");
+                        ProGPURenderControl.NotifyHostRenderTick(host);
+                        PumpOtherVisibleHosts(host);
                     }
-                    else if ((updateTick & 31) == 0)
+                    else
                     {
-                        Flush("Background");
+                        PumpOtherVisibleHosts(host);
+                        if ((updateTick & 31) == 0)
+                            Flush("Background");
                     }
                     TryCloseHostWhenWindowDisposed();
                 }
@@ -316,6 +406,146 @@ namespace OngekiFumenEditor.Utils
                 {
                     Interlocked.Exchange(ref isFlushing, 0);
                 }
+            }
+
+            private void EnsureNativeWindowStateSubscription()
+            {
+                if (SilkWindowProperty?.GetValue(host) is not SilkWindow silkWindow ||
+                    ReferenceEquals(silkWindow, boundSilkWindow))
+                    return;
+
+                if (boundSilkWindow is not null)
+                    boundSilkWindow.StateChanged -= OnNativeWindowStateChanged;
+
+                boundSilkWindow = silkWindow;
+                boundSilkWindow.StateChanged += OnNativeWindowStateChanged;
+            }
+
+            private void DetachNativeWindowStateSubscription()
+            {
+                if (boundSilkWindow is not null)
+                    boundSilkWindow.StateChanged -= OnNativeWindowStateChanged;
+                boundSilkWindow = null;
+            }
+
+            private void SynchronizeWpfOuterSizeFromNative()
+            {
+                if (IsDisposed ||
+                    window is not Window wpfWindow ||
+                    boundSilkWindow is null ||
+                    host.WindowState != ProGpuWpfWindowState.Normal ||
+                    wpfWindow.WindowState != WindowState.Normal ||
+                    !host.IsVisible ||
+                    !wpfWindow.IsVisible ||
+                    boundSilkWindow.WindowState != SilkWindowState.Normal)
+                {
+                    lastOuterWidth = double.NaN;
+                    lastOuterHeight = double.NaN;
+                    return;
+                }
+
+                var outerWidth = wpfWindow.ActualWidth;
+                var outerHeight = wpfWindow.ActualHeight;
+                if (!(outerWidth > 0) || !(outerHeight > 0) ||
+                    !double.IsFinite(outerWidth) || !double.IsFinite(outerHeight))
+                {
+                    lastOuterWidth = double.NaN;
+                    lastOuterHeight = double.NaN;
+                    return;
+                }
+
+                // Wait for one unchanged tick so live drag-resize does not round-trip
+                // SetClientSize for every intermediate size.
+                if (outerWidth != lastOuterWidth || outerHeight != lastOuterHeight)
+                {
+                    lastOuterWidth = outerWidth;
+                    lastOuterHeight = outerHeight;
+                    return;
+                }
+
+                var width = wpfWindow.Width;
+                var height = wpfWindow.Height;
+                var widthStale = double.IsFinite(width) && Math.Abs(width - outerWidth) > 0.5;
+                var heightStale = double.IsFinite(height) && Math.Abs(height - outerHeight) > 0.5;
+                if (!widthStale && !heightStale)
+                    return;
+
+                // Portable native resizes only update the presentation source and
+                // ActualWidth/Height; the TwoWay-bound Width/Height DPs (backed by the
+                // main-window view model's defaults, e.g. 1000x800) stay stale.
+                // Restoring WindowState later re-applies those stale values and snaps
+                // the restored window to the wrong size, so keep the DPs in sync.
+                var hostWidth = host.Width;
+                var hostHeight = host.Height;
+                try
+                {
+                    if (widthStale)
+                        wpfWindow.Width = outerWidth;
+                    if (heightStale)
+                        wpfWindow.Height = outerHeight;
+                }
+                catch (Exception ex)
+                {
+                    Trace.TraceWarning($"LibreWPF window size sync failed: {ex.GetBaseException().Message}");
+                    return;
+                }
+
+                if (host.Width != hostWidth || host.Height != hostHeight)
+                    host.SetClientSize(hostWidth, hostHeight);
+            }
+
+            private void OnNativeWindowStateChanged(SilkWindowState nativeState)
+            {
+                // GLFW raises StateChanged when the OS restores/maximizes the native
+                // window (taskbar click, Win32 ShowWindow). WPF's portable WindowState is
+                // only updated when WPF itself changes it (title-bar minimize button or
+                // a WindowState setter), so without this sync the host stays at
+                // WindowState=Minimized and ShouldPumpNativeRender() never resumes — the
+                // restored window stays black and stops rendering.
+                if (IsDisposed)
+                {
+                    DetachNativeWindowStateSubscription();
+                    return;
+                }
+
+                if (nativeState == SilkWindowState.Minimized)
+                    return;
+
+                var wpfWindow = window as Window;
+                if (host.WindowState != ProGpuWpfWindowState.Minimized &&
+                    wpfWindow?.WindowState != WindowState.Minimized)
+                    return;
+
+                var targetHostState = nativeState switch
+                {
+                    SilkWindowState.Maximized => ProGpuWpfWindowState.Maximized,
+                    _ => ProGpuWpfWindowState.Normal
+                };
+
+                void Apply()
+                {
+                    if (IsDisposed)
+                        return;
+
+                    var targetWpfState = targetHostState == ProGpuWpfWindowState.Maximized
+                        ? WindowState.Maximized
+                        : WindowState.Normal;
+                    if (window is Window wpf && wpf.WindowState == WindowState.Minimized)
+                    {
+                        // Propagates through Window._OnWindowStateChanged →
+                        // PortableWindowActivationService.SetWindowState → Host.SetWindowState
+                        // and RequestRenderAndWakeNativeLoop().
+                        wpf.WindowState = targetWpfState;
+                    }
+
+                    if (host.WindowState == ProGpuWpfWindowState.Minimized)
+                        host.SetWindowState(targetHostState);
+                }
+
+                if (window is DependencyObject dispatcherObject && !dispatcherObject.Dispatcher.CheckAccess())
+                    dispatcherObject.Dispatcher.BeginInvoke(new Action(Apply));
+                else
+                    Apply();
             }
 
             private bool IsDisposed =>

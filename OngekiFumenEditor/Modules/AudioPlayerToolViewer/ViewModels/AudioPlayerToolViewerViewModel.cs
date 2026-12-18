@@ -2,6 +2,7 @@ using Caliburn.Micro;
 using Gemini.Framework;
 using Gemini.Framework.Services;
 using OngekiFumenEditor.Kernel.Audio;
+using OngekiFumenEditor.Kernel.Graphics;
 using OngekiFumenEditor.Modules.AudioPlayerToolViewer.Models;
 using OngekiFumenEditor.Modules.FumenVisualEditor;
 using OngekiFumenEditor.Modules.FumenVisualEditor.Kernel;
@@ -31,6 +32,7 @@ namespace OngekiFumenEditor.Modules.AudioPlayerToolViewer.ViewModels
         private readonly CancellationTokenSource lifetimeCancellation = new();
         private int disposed;
         private bool runtimeEventsAttached;
+        private IRenderContext subscribedRenderContext;
 
         internal bool IsDisposed => Volatile.Read(ref disposed) != 0;
         internal CancellationToken LifetimeCancellation => lifetimeCancellation.Token;
@@ -60,10 +62,12 @@ namespace OngekiFumenEditor.Modules.AudioPlayerToolViewer.ViewModels
             }
             set
             {
+                DetachEditorRenderContext();
                 Set(ref editor, value);
                 if (FumenSoundPlayer is not null)
                     _ = ObserveOperationAsync(FumenSoundPlayer.Clean(), "clean editor sound");
                 AudioPlayer = Editor?.AudioPlayer;
+                AttachEditorRenderContext();
             }
         }
 
@@ -205,7 +209,7 @@ namespace OngekiFumenEditor.Modules.AudioPlayerToolViewer.ViewModels
 
             runtimeEventsAttached = true;
             editorDocumentManager.OnActivateEditorChanged += OnActivateEditorChanged;
-            CompositionTarget.Rendering += CompositionTarget_Rendering;
+            AttachEditorRenderContext();
         }
 
         private void DetachRuntimeEvents()
@@ -213,8 +217,8 @@ namespace OngekiFumenEditor.Modules.AudioPlayerToolViewer.ViewModels
             if (!runtimeEventsAttached && editor is null && audioPlayer is null)
                 return;
 
+            DetachEditorRenderContext();
             editorDocumentManager.OnActivateEditorChanged -= OnActivateEditorChanged;
-            CompositionTarget.Rendering -= CompositionTarget_Rendering;
             this.RegisterOrUnregisterPropertyChangeEvent(editor, null, OnEditorPropertyChanged);
 
             if (audioPlayer is not null)
@@ -225,6 +229,39 @@ namespace OngekiFumenEditor.Modules.AudioPlayerToolViewer.ViewModels
 
             editor = null;
             runtimeEventsAttached = false;
+        }
+
+        private void AttachEditorRenderContext()
+        {
+            DetachEditorRenderContext();
+            if (IsDisposed || !runtimeEventsAttached)
+                return;
+
+            var context = editor?.RenderContext;
+            if (context is null)
+                return;
+
+            subscribedRenderContext = context;
+            context.OnRender += OnEditorRenderTick;
+        }
+
+        private void DetachEditorRenderContext()
+        {
+            if (subscribedRenderContext is not { } context)
+                return;
+
+            context.OnRender -= OnEditorRenderTick;
+            subscribedRenderContext = null;
+        }
+
+        private void OnEditorRenderTick(IRenderContext context, TimeSpan ts)
+        {
+            if (IsDisposed || !runtimeEventsAttached)
+                return;
+            if (AudioPlayer is null || !AudioPlayer.IsPlaying)
+                return;
+
+            Process(AudioPlayer.CurrentTime);
         }
 
         private void SuspendRuntime()
@@ -272,21 +309,12 @@ namespace OngekiFumenEditor.Modules.AudioPlayerToolViewer.ViewModels
                 case nameof(FumenVisualEditorViewModel.AudioPlayer):
                     AudioPlayer = Editor?.AudioPlayer;
                     break;
+                case nameof(FumenVisualEditorViewModel.RenderContext):
+                    AttachEditorRenderContext();
+                    break;
                 default:
                     break;
             }
-        }
-
-        private void CompositionTarget_Rendering(object sender, EventArgs e)
-        {
-            if (IsDisposed)
-                return;
-
-            if (AudioPlayer is null)
-                return;
-            if (!AudioPlayer.IsPlaying)
-                return;
-            Process(AudioPlayer.CurrentTime);
         }
 
         private void Process(TimeSpan time)

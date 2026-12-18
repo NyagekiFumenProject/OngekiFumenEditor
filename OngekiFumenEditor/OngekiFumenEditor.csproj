@@ -244,19 +244,13 @@
             <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
         </PackageReference>
         <PackageReference Include="NetTopologySuite" Version="2.6.0" />
-        <PackageReference Include="OpenTK" Version="4.9.4" />
-        <PackageReference Include="OpenTK.GLWpfControl" Version="4.3.6" />
         <PackageReference Include="ProGPU.Backend.Dx12" Version="0.1.0-preview.69" />
         <!-- SDK 已为 PortableFrameworkReferences 无条件添加 Silk.NET.Input/Windowing/WebGPU、OpenFontSharp、StbImageSharp 与 System.* 支持包；其余见 LibreWpfSourceDependencies.props -->
         <PackageReference Include="PixiEditor.ColorPicker" Version="3.4.2.3" />
         <PackageReference Include="SharpVectors" Version="1.8.6" ExcludeAssets="compile;runtime" GeneratePathProperty="true" />
         <PackageReference Include="SkiaSharp" Version="3.119.2" />
-        <PackageReference Include="SkiaSharp.Views.WPF" Version="3.119.2" />
         <PackageReference Include="Svg" Version="3.4.8" />
         <PackageReference Include="System.CommandLine" Version="2.0.13" />
-        <PackageReference Include="Vortice.Direct3D12" Version="3.8.3" />
-        <PackageReference Include="Vortice.Direct3D9" Version="3.8.3" />
-        <PackageReference Include="Vortice.DXGI" Version="3.8.3" />
         <PackageReference Include="Collections.Pooled" Version="1.0.82" />
         <PackageReference Include="Microsoft.Extensions.ObjectPool" Version="10.0.13" />
         <PackageReference Include="System.ComponentModel.Composition" Version="10.0.13" />
