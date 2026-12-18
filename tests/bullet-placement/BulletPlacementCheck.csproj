@@ -7,8 +7,11 @@
     <ProGpuWpfStbImageSharpVersion>2.30.16</ProGpuWpfStbImageSharpVersion>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="ProGPU.Backend.Dx12" Version="0.1.0-preview.69" />
     <ProjectReference Include="../../OngekiFumenEditor/OngekiFumenEditor.csproj" AdditionalProperties="DisableFody=true" />
     <Reference Include="../../OngekiFumenEditor/bin/Debug/$(TargetFramework)/Caliburn.Micro.Core.dll" />
     <Reference Include="../../OngekiFumenEditor/bin/Debug/$(TargetFramework)/Caliburn.Micro.Platform.Core.dll" />

@@ -20,7 +20,8 @@ internal static class Program
         var checks = 0;
         try
         {
-            var repositoryRoot = FindRepository(args.FirstOrDefault());
+            var renderingOnly = args.Any(x => string.Equals(x, "--rendering-only", StringComparison.OrdinalIgnoreCase));
+            var repositoryRoot = FindRepository(args.FirstOrDefault(x => !string.Equals(x, "--rendering-only", StringComparison.OrdinalIgnoreCase)));
             Directory.SetCurrentDirectory(Path.Combine(repositoryRoot, "OngekiFumenEditor/bin/Debug/net10.0-windows"));
             _ = new App(false);
             _ = new AppBootstrapper(false) { IsGUIMode = false };
@@ -45,6 +46,11 @@ internal static class Program
                         throw new InvalidOperationException("FAIL: " + label);
                     checks++;
                     Console.WriteLine("PASS: " + label);
+                }
+                if (renderingOnly)
+                {
+                    RenderingChecks.Run(Check, repositoryRoot);
+                    return 0;
                 }
                 BehaviorChecks.Run(Check, repositoryRoot);
                 DeactivationChecks.Run(Check);

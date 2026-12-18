@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Threading;
 using Caliburn.Micro;
@@ -12,8 +13,7 @@ using OngekiFumenEditor.Base.OngekiObjects.Projectiles;
 using OngekiFumenEditor.Base.OngekiObjects.Projectiles.Enums;
 using OngekiFumenEditor.Kernel.Graphics;
 using OngekiFumenEditor.Kernel.Graphics.DrawCommands;
-using OngekiFumenEditor.Kernel.Graphics.Skia;
-using OngekiFumenEditor.Kernel.Graphics.Skia.Base;
+using OngekiFumenEditor.Kernel.Graphics.ProGPU;
 using OngekiFumenEditor.Modules.FumenBulletPalleteListViewer;
 using OngekiFumenEditor.Modules.FumenVisualEditor;
 using OngekiFumenEditor.Modules.FumenVisualEditor.Graphics;
@@ -40,8 +40,7 @@ internal static class RenderingChecks
         Directory.CreateDirectory(directory);
         var settings = EditorGlobalSetting.Default;
         var oldScale = settings.TextureSizeScale;
-        var oldBackend = ProgramSetting.Default.SkiaRenderBackend;
-        var manager = new DefaultSkiaDrawingManagerImpl();
+        var manager = new ProGPURenderManagerImpl();
         var documents = IoC.Get<IEditorDocumentManager>();
         var previousEditor = documents.CurrentActivatedEditor;
         var viewer = IoC.Get<IFumenBulletPalleteListViewer>();
@@ -59,7 +58,6 @@ internal static class RenderingChecks
             // Neither this CPU control nor the optional DPI owner is ever shown or attached.
             if (Application.Current.MainWindow is null)
                 Application.Current.MainWindow = ownedWindow = new Window { ShowActivated = false, ShowInTaskbar = false };
-            ProgramSetting.Default.SkiaRenderBackend = "CPU";
             var control = manager.CreateRenderControl();
             var initialization = manager.InitializeRenderControl(control);
             while (!initialization.IsCompleted)
@@ -94,7 +92,7 @@ internal static class RenderingChecks
                 builder.SetCurrentRect(new VisibleRect(new Vector2(Width, 0), new Vector2(0, Height)));
                 draw(builder);
                 using var image = offscreen.RenderToImageAsync(builder.GetDrawCommandList()).GetAwaiter().GetResult();
-                return SKBitmap.FromImage(((SkiaImage)image).Image);
+                return ToBitmap(image);
             }
 
             SKBitmap Ghost(FumenVisualEditorViewModel target)
@@ -219,7 +217,6 @@ internal static class RenderingChecks
             else if (documents.CurrentActivatedEditor is { } active)
                 documents.NotifyDeactivate(active);
             settings.TextureSizeScale = oldScale;
-            ProgramSetting.Default.SkiaRenderBackend = oldBackend;
             manager.Term().GetAwaiter().GetResult();
             foreach (var row in rows) { row.Ghost.Dispose(); row.Normal.Dispose(); }
             if (ownedWindow is not null)
@@ -228,6 +225,15 @@ internal static class RenderingChecks
                 ownedWindow.Close();
             }
         }
+    }
+
+    private static SKBitmap ToBitmap(IImage image)
+    {
+        var gpu = (ProGPUImage)image;
+        var pixels = gpu.CopyPixelsRgba32Premultiplied();
+        var bitmap = new SKBitmap(new SKImageInfo(gpu.Width, gpu.Height, SKColorType.Rgba8888, SKAlphaType.Premul));
+        Marshal.Copy(pixels, 0, bitmap.GetPixels(), pixels.Length);
+        return bitmap;
     }
 
     private static FumenVisualEditorViewModel CreateEditor()
