@@ -918,12 +918,6 @@
   <data name="GiveTGridToSelectedObject" xml:space="preserve">
     <value>このTGridを選択中オブジェクトに割り当てる</value>
   </data>
-  <data name="GraphicsCompatability" xml:space="preserve">
-    <value>互換モード（OpenGL3.3互換，本プログラムが項目を表示したり，画面表示でクラッシュする場合に使用してください）</value>
-  </data>
-  <data name="GraphicsLogSynchronous" xml:space="preserve">
-    <value>UIスレッドでOpenGLログを出力（パフォーマンスへの影響は大きくなりますが，正確な例外スタックトレースが得られます）</value>
-  </data>
   <data name="GraphicsRender" xml:space="preserve">
     <value>画面描画</value>
   </data>
@@ -1308,9 +1302,6 @@
   </data>
   <data name="OutputFumenNotSupport" xml:space="preserve">
     <value>譜面の出力先がサポートされていません</value>
-  </data>
-  <data name="OutputGraphicsLog" xml:space="preserve">
-    <value>OpenGLログを出力（パフォーマンスに影響を及ぼす可能性があります。エラーは例外として出力されます。）</value>
   </data>
   <data name="OutputMethod" xml:space="preserve">
     <value>出力方法：</value>
@@ -1939,15 +1930,6 @@
   <data name="SelectRenderManagerImpl" xml:space="preserve">
     <value />
   </data>
-  <data name="SkiaRenderBackend" xml:space="preserve">
-    <value />
-  </data>
-  <data name="D3DRenderQueueFrameCount" xml:space="preserve">
-    <value>D3D render queue frames: </value>
-  </data>
-  <data name="D3DRenderQueueFrameCountHint" xml:space="preserve">
-    <value>2 = double buffering, 3 = triple buffering</value>
-  </data>
   <data name="OpenRenderPerfomenceMeasurePanel" xml:space="preserve">
     <value>パフォーマンス計測パネルを開く</value>
   </data>
@@ -2341,9 +2323,6 @@
   <data name="EditorFontFamilyName" xml:space="preserve">
     <value>エディタフォント</value>
   </data>
-  <data name="MsaaSampleCount" xml:space="preserve">
-    <value>MSAAサンプル数（OpenGLのみ、要再起動）</value>
-  </data>
   <data name="ProcessPriorityTier" xml:space="preserve">
     <value>プロセス優先度</value>
   </data>
@@ -2480,31 +2459,13 @@
     <value>危険な操作です。例外処理を確認するため、バックグラウンドタスクで意図的に例外を発生させます。安全なプレビューではなく、エディタのセッションが終了する可能性があります。先に保存してください。ダンプの生成は例外処理の発動とネイティブ例外情報の取得状況に依存し、保証されません。</value>
   </data>
   <data name="SettingsToolTipProgramRenderManager" xml:space="preserve">
-    <value>エディタ描画コントロールの実装（OpenGL または Skia）を選択します。Skia のバックエンドが OpenGL でも、OpenGL 実装専用の設定は Skia には適用されません。使用中の実装は初回使用時にキャッシュされ、このセッション中は置き換わりません。切り替えには再起動が必要です。</value>
+    <value>エディタ描画コントロールの実装を選択します。ProGPU が唯一の利用可能な実装で、LibreWPF のポータブルホストと ProGPU による GPU アクセラレーション描画を使用します。使用中の実装は初回使用時にキャッシュされ、このセッション中は置き換わりません。変更を適用するには再起動が必要です。</value>
   </data>
   <data name="SettingsToolTipProgramFontFamily" xml:space="preserve">
-    <value>エディタのキャンバス内に描画する文字の既定フォントファミリです。アプリの UI フォントではありません。空の項目は描画実装の既定フォントへのフォールバックを使用し、利用できないフォントもフォールバックします。OpenGL は変更時に既定フォントを更新します。Skia は初回使用時にキャッシュするため、使用済みの Skia に変更を反映するには再起動してください。明示的にフォントを指定した文字には影響しません。</value>
+    <value>エディタのキャンバス内に描画する文字の既定フォントファミリです。アプリの UI フォントではありません。空の項目は描画実装の既定フォントへのフォールバックを使用し、利用できないフォントもフォールバックします。ProGPU は描画時に既定フォントを読み取るため、変更は以降に描画される文字へ再起動なしで反映されます。明示的にフォントを指定した文字には影響しません。</value>
   </data>
   <data name="SettingsToolTipProgramDisableTextAntialiasing" xml:space="preserve">
-    <value>オン：キャンバスの文字のアンチエイリアスを無効にし、輪郭を硬く描画します。&#xA;オフ：文字のアンチエイリアスを有効にして輪郭を滑らかにします。&#xA;OpenGL と Skia の文字描画に適用されますが、すべての図形や WPF UI の設定ではありません。描画中に読み取るので再起動は不要です。</value>
-  </data>
-  <data name="SettingsToolTipProgramMsaa" xml:space="preserve">
-    <value>OpenGL 実装専用のマルチサンプルアンチエイリアス数です。0 は MSAA 無効、選択可能な有効値は 2・4・8 サンプルです。描画側は設定値を 0～8 に制限します。OpenGL コントロール初期化時に読み取り、既存のコントロールは再設定しません。全体に反映するには再起動してください。文字のアンチエイリアスとは別で、Skia には適用されません。</value>
-  </data>
-  <data name="SettingsToolTipProgramGraphicsCompatibility" xml:space="preserve">
-    <value>オン：OpenGL 実装を OpenGL 3.3 の互換プロファイルで初期化します。&#xA;オフ：OpenGL 4.5 のコアプロファイルを要求します。&#xA;要求する描画コンテキストを変更する設定で、Skia のバックエンドには影響しません。OpenGL の互換性問題の調査に使用できます。既存コンテキストは再作成しないため、変更後は再起動してください。</value>
-  </data>
-  <data name="SettingsToolTipProgramGraphicsLog" xml:space="preserve">
-    <value>オン：OpenGL のデバッグコンテキストを要求し、デバッグコールバックのメッセージをアプリのデバッグログへ出力します。&#xA;オフ：そのコールバック出力を有効にしません。&#xA;OpenGL 実装専用で、ログには追加の負荷がかかる場合があります。コンテキストと描画実装の初期化時に読み取るため再起動が必要です。同期ログ設定は、この項目がオンのときだけ操作できます。</value>
-  </data>
-  <data name="SettingsToolTipProgramGraphicsLogSynchronous" xml:space="preserve">
-    <value>OpenGL 描画ログが有効な場合に使用します。&#xA;オン：DebugOutputSynchronous を有効にし、メッセージを生成した OpenGL 呼び出しと同期してコールバックを実行します。&#xA;オフ：同期コールバックを有効にしません。&#xA;同期出力は描画負荷を増やす場合がありますが、発生元の呼び出しとの対応を確認しやすくします。OpenGL 初期化時に読み取るため再起動が必要です。通常のアプリログや Skia は変更しません。</value>
-  </data>
-  <data name="SettingsToolTipProgramSkiaBackend" xml:space="preserve">
-    <value>描画実装が Skia の場合だけ使用します。CPU はソフトウェア描画、OpenGL・DirectX・DirectX12 は対応する Skia 描画コントロールを作成します（DirectX12 の表示には D3D9On12 を使用）。新しい Skia コントロールの作成時に読み取り、既存のコントロールは元のバックエンドを保持します。すべてを切り替えるには再起動してください。キューのフレーム数設定は DirectX12 専用です。</value>
-  </data>
-  <data name="SettingsToolTipProgramRenderQueueFrames" xml:space="preserve">
-    <value>Skia DirectX12／D3D9On12 の描画キューに用意するバックバッファサーフェス数です。単位はフレーム。この画面では 2～5 を選択でき、2 はダブルバッファ、3 はトリプルバッファです。描画実装自体は 1～5 に制限します。数を増やすと描画ターゲットの確保数も増えます。後続の描画時に変更を検出してバッファを再作成するため、再起動は不要です。他の Skia バックエンドや OpenGL 実装では使用しません。</value>
+    <value>オン：キャンバスの文字のアンチエイリアスを無効にし、輪郭を硬く描画します。&#xA;オフ：文字のアンチエイリアスを有効にして輪郭を滑らかにします。&#xA;ProGPU が描画するキャンバス文字に適用されますが、すべての図形や WPF UI の設定ではありません。描画中に読み取るので再起動は不要です。</value>
   </data>
   <data name="SettingsToolTipProgramPerformancePanel" xml:space="preserve">
     <value>描画性能測定パネルを開いて、描画の測定値を確認します。別ウィンドウを開く操作で、選択した描画実装や他の描画設定は変更しません。</value>

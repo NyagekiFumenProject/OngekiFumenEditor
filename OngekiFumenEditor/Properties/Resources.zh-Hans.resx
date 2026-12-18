@@ -927,12 +927,6 @@
   <data name="GiveTGridToSelectedObject" xml:space="preserve">
     <value>将此TGrid赋值给当前已选物件</value>
   </data>
-  <data name="GraphicsCompatability" xml:space="preserve">
-    <value>兼容模式 (使用OpenGL3.3全兼容,程序显示项目或者音频画面崩溃时可尝试)</value>
-  </data>
-  <data name="GraphicsLogSynchronous" xml:space="preserve">
-    <value>在主线程输出OpenGL日志 (更影响性能,但抛出异常会有精准栈信息)</value>
-  </data>
   <data name="GraphicsRender" xml:space="preserve">
     <value>图形渲染</value>
   </data>
@@ -1298,9 +1292,6 @@
   </data>
   <data name="OutputFumenNotSupport" xml:space="preserve">
     <value>不支持谱面输出路径</value>
-  </data>
-  <data name="OutputGraphicsLog" xml:space="preserve">
-    <value>输出OpenGL日志 (会影响性能且出错会抛出异常)</value>
   </data>
   <data name="OutputMethod" xml:space="preserve">
     <value>使用输出方式：</value>
@@ -2421,15 +2412,6 @@
   <data name="SelectRenderManagerImpl" xml:space="preserve">
     <value>图形渲染实现:</value>
   </data>
-  <data name="SkiaRenderBackend" xml:space="preserve">
-    <value>Skia渲染后端:</value>
-  </data>
-  <data name="D3DRenderQueueFrameCount" xml:space="preserve">
-    <value>D3D 渲染队列帧数:</value>
-  </data>
-  <data name="D3DRenderQueueFrameCountHint" xml:space="preserve">
-    <value>2 = 双重缓冲，3 = 三重缓冲</value>
-  </data>
   <data name="OpenRenderPerfomenceMeasurePanel" xml:space="preserve">
     <value>打开性能测量面板</value>
   </data>
@@ -3042,9 +3024,6 @@
   <data name="EditorFontFamilyName" xml:space="preserve">
     <value>编辑器字体</value>
   </data>
-  <data name="MsaaSampleCount" xml:space="preserve">
-    <value>MSAA采样数（仅OpenGL，需重启）</value>
-  </data>
   <data name="ProcessPriorityTier" xml:space="preserve">
     <value>进程优先级</value>
   </data>
@@ -3181,31 +3160,13 @@
     <value>危险操作：故意在后台任务中抛出异常，用于触发异常处理。这不是无害的预览，可能结束当前编辑器会话，请先保存工作。不保证生成转储，实际结果取决于异常处理是否触发以及能否取得原生异常信息。</value>
   </data>
   <data name="SettingsToolTipProgramRenderManager" xml:space="preserve">
-    <value>选择编辑器渲染控件使用的图形实现：OpenGL 或 Skia。OpenGL 专属设置不用于 Skia，即使 Skia 自身的后端选择了 OpenGL。当前实现首次使用后会缓存，本次会话中更改选择不会替换它；切换实现需重启编辑器。</value>
+    <value>选择编辑器渲染控件使用的图形实现。ProGPU 是唯一可用实现，通过 LibreWPF 便携宿主与 ProGPU 提供 GPU 加速渲染。当前实现首次使用后会缓存，本次会话中更改选择不会替换它；应用更改需重启编辑器。</value>
   </data>
   <data name="SettingsToolTipProgramFontFamily" xml:space="preserve">
-    <value>编辑器画布中文字的默认字体家族，不是程序界面的字体。空白项使用渲染器的默认字体回退逻辑；不可用的字体也会回退。OpenGL 会在设置变化时刷新默认字体；Skia 在首次使用时缓存默认字体，因此已使用过 Skia 时需重启才能应用更改。明确指定字体的文字不受影响。</value>
+    <value>编辑器画布中文字的默认字体家族，不是程序界面的字体。空白项使用渲染器的默认字体回退逻辑；不可用的字体也会回退。ProGPU 在绘制时读取默认字体，因此更改会对之后绘制的文字生效，无需重启。明确指定字体的文字不受影响。</value>
   </data>
   <data name="SettingsToolTipProgramDisableTextAntialiasing" xml:space="preserve">
-    <value>勾选：画布文字不使用字形抗锯齿，边缘更硬。&#xA;取消勾选：启用文字抗锯齿，平滑文字边缘。&#xA;OpenGL 和 Skia 的文字渲染路径均适用，但不控制所有图形或 WPF 界面的抗锯齿。绘制时读取此设置，无需重启。</value>
-  </data>
-  <data name="SettingsToolTipProgramMsaa" xml:space="preserve">
-    <value>仅 OpenGL 实现使用的多重采样抗锯齿采样数：0 表示关闭 MSAA，可选开启值为 2、4、8 个样本。渲染器将配置值限制在 0–8。此设置在 OpenGL 控件初始化时读取，不会重新配置已有控件；重启可使所有控件一致生效。它与文字抗锯齿独立，也不配置 Skia。</value>
-  </data>
-  <data name="SettingsToolTipProgramGraphicsCompatibility" xml:space="preserve">
-    <value>勾选：OpenGL 实现使用 OpenGL 3.3 和兼容配置初始化。&#xA;取消勾选：请求 OpenGL 4.5 核心配置。&#xA;此项改变请求的图形上下文，不影响 Skia 后端，可用于排查 OpenGL 兼容性问题。已有上下文不会重新创建，修改后请重启编辑器。</value>
-  </data>
-  <data name="SettingsToolTipProgramGraphicsLog" xml:space="preserve">
-    <value>勾选：请求 OpenGL 调试上下文，并把 OpenGL 调试回调消息写入程序调试日志。&#xA;取消勾选：不启用此回调输出。&#xA;仅适用于 OpenGL 实现，记录日志可能增加开销。上下文和渲染器初始化时读取，修改后需重启。只有勾选此项时，才可设置同步日志选项。</value>
-  </data>
-  <data name="SettingsToolTipProgramGraphicsLogSynchronous" xml:space="preserve">
-    <value>依赖 OpenGL 图形日志开启。&#xA;勾选：启用 DebugOutputSynchronous，使调试回调与产生消息的 OpenGL 调用同步执行。&#xA;取消勾选：不启用同步回调。&#xA;同步输出可能增加渲染开销，但有助于把消息对应到原始调用。在 OpenGL 初始化时读取，修改后需重启。不改变普通程序日志或 Skia。</value>
-  </data>
-  <data name="SettingsToolTipProgramSkiaBackend" xml:space="preserve">
-    <value>仅在图形实现选择 Skia 时使用。CPU 使用软件渲染；OpenGL、DirectX、DirectX12 创建对应的 Skia 渲染控件（DirectX12 通过 D3D9On12 呈现）。每次新建 Skia 控件时读取，已有控件保留原后端；重启可切换所有控件。渲染队列帧数设置只用于 DirectX12。</value>
-  </data>
-  <data name="SettingsToolTipProgramRenderQueueFrames" xml:space="preserve">
-    <value>Skia DirectX12／D3D9On12 渲染队列中的后缓冲表面数量，单位为帧。本页可选 2–5：2 为双重缓冲，3 为三重缓冲；渲染实现本身将值限制在 1–5。帧数越多，分配的渲染目标表面越多。后续渲染时会检测数量变化并重建缓冲，无需重启。其他 Skia 后端及 OpenGL 实现不使用此项。</value>
+    <value>勾选：画布文字不使用字形抗锯齿，边缘更硬。&#xA;取消勾选：启用文字抗锯齿，平滑文字边缘。&#xA;适用于 ProGPU 绘制的画布文字，但不控制所有图形或 WPF 界面的抗锯齿。绘制时读取此设置，无需重启。</value>
   </data>
   <data name="SettingsToolTipProgramPerformancePanel" xml:space="preserve">
     <value>打开渲染性能测量面板，查看渲染测量数据。此操作打开独立窗口，不修改所选图形实现或其他渲染设置。</value>

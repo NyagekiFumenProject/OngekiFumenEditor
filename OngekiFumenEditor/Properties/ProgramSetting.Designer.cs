@@ -74,42 +74,6 @@ namespace OngekiFumenEditor.Properties {
         [global::System.Configuration.UserScopedSettingAttribute()]
         [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
         [global::System.Configuration.DefaultSettingValueAttribute("False")]
-        public bool GraphicsCompatability {
-            get {
-                return ((bool)(this["GraphicsCompatability"]));
-            }
-            set {
-                this["GraphicsCompatability"] = value;
-            }
-        }
-
-        [global::System.Configuration.UserScopedSettingAttribute()]
-        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
-        [global::System.Configuration.DefaultSettingValueAttribute("False")]
-        public bool OutputGraphicsLog {
-            get {
-                return ((bool)(this["OutputGraphicsLog"]));
-            }
-            set {
-                this["OutputGraphicsLog"] = value;
-            }
-        }
-
-        [global::System.Configuration.UserScopedSettingAttribute()]
-        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
-        [global::System.Configuration.DefaultSettingValueAttribute("True")]
-        public bool GraphicsLogSynchronous {
-            get {
-                return ((bool)(this["GraphicsLogSynchronous"]));
-            }
-            set {
-                this["GraphicsLogSynchronous"] = value;
-            }
-        }
-
-        [global::System.Configuration.UserScopedSettingAttribute()]
-        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
-        [global::System.Configuration.DefaultSettingValueAttribute("False")]
         public bool DisableShowSplashScreenAfterBoot {
             get {
                 return ((bool)(this["DisableShowSplashScreenAfterBoot"]));
@@ -265,49 +229,13 @@ namespace OngekiFumenEditor.Properties {
 
         [global::System.Configuration.UserScopedSettingAttribute()]
         [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
-        [global::System.Configuration.DefaultSettingValueAttribute("0")]
-        public int MsaaSampleCount {
-            get {
-                return ((int)(this["MsaaSampleCount"]));
-            }
-            set {
-                this["MsaaSampleCount"] = value;
-            }
-        }
-
-        [global::System.Configuration.UserScopedSettingAttribute()]
-        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
-        [global::System.Configuration.DefaultSettingValueAttribute("Skia")]
+        [global::System.Configuration.DefaultSettingValueAttribute("ProGPU")]
         public string DefaultRenderManagerImplementName {
             get {
                 return ((string)(this["DefaultRenderManagerImplementName"]));
             }
             set {
                 this["DefaultRenderManagerImplementName"] = value;
-            }
-        }
-
-        [global::System.Configuration.UserScopedSettingAttribute()]
-        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
-        [global::System.Configuration.DefaultSettingValueAttribute("CPU")]
-        public string SkiaRenderBackend {
-            get {
-                return ((string)(this["SkiaRenderBackend"]));
-            }
-            set {
-                this["SkiaRenderBackend"] = value;
-            }
-        }
-
-        [global::System.Configuration.UserScopedSettingAttribute()]
-        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
-        [global::System.Configuration.DefaultSettingValueAttribute("3")]
-        public int D3DRenderQueueFrameCount {
-            get {
-                return ((int)(this["D3DRenderQueueFrameCount"]));
-            }
-            set {
-                this["D3DRenderQueueFrameCount"] = value;
             }
         }
 

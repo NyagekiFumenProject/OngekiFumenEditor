@@ -14,15 +14,6 @@
     <Setting Name="ProcessPriorityTier" Type="System.Int32" Scope="User">
       <Value Profile="(Default)">0</Value>
     </Setting>
-    <Setting Name="GraphicsCompatability" Type="System.Boolean" Scope="User">
-      <Value Profile="(Default)">False</Value>
-    </Setting>
-    <Setting Name="OutputGraphicsLog" Type="System.Boolean" Scope="User">
-      <Value Profile="(Default)">False</Value>
-    </Setting>
-    <Setting Name="GraphicsLogSynchronous" Type="System.Boolean" Scope="User">
-      <Value Profile="(Default)">True</Value>
-    </Setting>
     <Setting Name="DisableShowSplashScreenAfterBoot" Type="System.Boolean" Scope="User">
       <Value Profile="(Default)">False</Value>
     </Setting>
@@ -59,17 +50,8 @@
     <Setting Name="EditorFontFamilyName" Type="System.String" Scope="User">
       <Value Profile="(Default)" />
     </Setting>
-    <Setting Name="MsaaSampleCount" Type="System.Int32" Scope="User">
-      <Value Profile="(Default)">0</Value>
-    </Setting>
     <Setting Name="DefaultRenderManagerImplementName" Type="System.String" Scope="User">
-      <Value Profile="(Default)">Skia</Value>
-    </Setting>
-    <Setting Name="SkiaRenderBackend" Type="System.String" Scope="User">
-      <Value Profile="(Default)">CPU</Value>
-    </Setting>
-    <Setting Name="D3DRenderQueueFrameCount" Type="System.Int32" Scope="User">
-      <Value Profile="(Default)">3</Value>
+      <Value Profile="(Default)">ProGPU</Value>
     </Setting>
     <Setting Name="__NeedUpgradeSetting" Type="System.Boolean" Scope="User">
       <Value Profile="(Default)">True</Value>

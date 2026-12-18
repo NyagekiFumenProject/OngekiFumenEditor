@@ -1727,24 +1727,6 @@ namespace OngekiFumenEditor.Properties {
         }
 
         /// <summary>
-        ///   Looks up a localized string similar to D3D render queue frames: .
-        /// </summary>
-        public static string D3DRenderQueueFrameCount {
-            get {
-                return ResourceManager.GetString("D3DRenderQueueFrameCount", resourceCulture);
-            }
-        }
-
-        /// <summary>
-        ///   Looks up a localized string similar to 2 = double buffering, 3 = triple buffering.
-        /// </summary>
-        public static string D3DRenderQueueFrameCountHint {
-            get {
-                return ResourceManager.GetString("D3DRenderQueueFrameCountHint", resourceCulture);
-            }
-        }
-
-        /// <summary>
         ///   Looks up a localized string similar to Delete.
         /// </summary>
         public static string Delete {
@@ -3460,24 +3442,6 @@ namespace OngekiFumenEditor.Properties {
         public static string GiveTGridToSelectedObject {
             get {
                 return ResourceManager.GetString("GiveTGridToSelectedObject", resourceCulture);
-            }
-        }
-
-        /// <summary>
-        ///   Looks up a localized string similar to Compatibility mode (use OpenGL 3.3 full compatibility. Try this if the program displays strange visuals, artifacts or crashes).
-        /// </summary>
-        public static string GraphicsCompatability {
-            get {
-                return ResourceManager.GetString("GraphicsCompatability", resourceCulture);
-            }
-        }
-
-        /// <summary>
-        ///   Looks up a localized string similar to Output OpenGL logs in the UI thread (more impact on performance, but throwing exceptions will provide precise stack information).
-        /// </summary>
-        public static string GraphicsLogSynchronous {
-            get {
-                return ResourceManager.GetString("GraphicsLogSynchronous", resourceCulture);
             }
         }
 
@@ -5912,15 +5876,6 @@ namespace OngekiFumenEditor.Properties {
         }
 
         /// <summary>
-        ///   Looks up a localized string similar to Output OpenGL logs (may affect performance, and errors will be thrown as exceptions).
-        /// </summary>
-        public static string OutputGraphicsLog {
-            get {
-                return ResourceManager.GetString("OutputGraphicsLog", resourceCulture);
-            }
-        }
-
-        /// <summary>
         ///   Looks up a localized string similar to Output method.
         /// </summary>
         public static string OutputMethod {
@@ -7703,15 +7658,6 @@ namespace OngekiFumenEditor.Properties {
         }
 
         /// <summary>
-        ///   Looks up a localized string similar to Skia render backend: .
-        /// </summary>
-        public static string SkiaRenderBackend {
-            get {
-                return ResourceManager.GetString("SkiaRenderBackend", resourceCulture);
-            }
-        }
-
-        /// <summary>
         ///   Looks up a localized string similar to Thumbnail image dimensions (default 220x220):.
         /// </summary>
         public static string SmallJacketSize {
@@ -8617,15 +8563,6 @@ namespace OngekiFumenEditor.Properties {
         public static string EditorFontFamilyName {
             get {
                 return ResourceManager.GetString("EditorFontFamilyName", resourceCulture);
-            }
-        }
-
-        /// <summary>
-        ///   Looks up a localized string similar to MSAA samples (OpenGL only, restart required).
-        /// </summary>
-        public static string MsaaSampleCount {
-            get {
-                return ResourceManager.GetString("MsaaSampleCount", resourceCulture);
             }
         }
 

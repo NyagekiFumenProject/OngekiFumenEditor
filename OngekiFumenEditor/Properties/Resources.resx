@@ -927,12 +927,6 @@
   <data name="GiveTGridToSelectedObject" xml:space="preserve">
     <value>Assign this TGrid to the currently selected object</value>
   </data>
-  <data name="GraphicsCompatability" xml:space="preserve">
-    <value>Compatibility mode (use OpenGL 3.3 full compatibility. Try this if the program displays strange visuals, artifacts or crashes)</value>
-  </data>
-  <data name="GraphicsLogSynchronous" xml:space="preserve">
-    <value>Output OpenGL logs in the UI thread (more impact on performance, but throwing exceptions will provide precise stack information)</value>
-  </data>
   <data name="GraphicsRender" xml:space="preserve">
     <value>Graphics Render</value>
   </data>
@@ -1298,9 +1292,6 @@
   </data>
   <data name="OutputFumenNotSupport" xml:space="preserve">
     <value>The given fumen output path is not supported</value>
-  </data>
-  <data name="OutputGraphicsLog" xml:space="preserve">
-    <value>Output OpenGL logs (may affect performance, and errors will be thrown as exceptions)</value>
   </data>
   <data name="OutputMethod" xml:space="preserve">
     <value>Output method</value>
@@ -2427,15 +2418,6 @@
   <data name="SelectRenderManagerImpl" xml:space="preserve">
     <value>Select render manager implementation: </value>
   </data>
-  <data name="SkiaRenderBackend" xml:space="preserve">
-    <value>Skia render backend: </value>
-  </data>
-  <data name="D3DRenderQueueFrameCount" xml:space="preserve">
-    <value>D3D render queue frames: </value>
-  </data>
-  <data name="D3DRenderQueueFrameCountHint" xml:space="preserve">
-    <value>2 = double buffering, 3 = triple buffering</value>
-  </data>
   <data name="OpenRenderPerfomenceMeasurePanel" xml:space="preserve">
     <value>Open performance measurement panel</value>
   </data>
@@ -3075,9 +3057,6 @@
   <data name="EditorFontFamilyName" xml:space="preserve">
     <value>Editor font family</value>
   </data>
-  <data name="MsaaSampleCount" xml:space="preserve">
-    <value>MSAA samples (OpenGL only, restart required)</value>
-  </data>
   <data name="ProcessPriorityTier" xml:space="preserve">
     <value>Process priority</value>
   </data>
@@ -3214,31 +3193,13 @@
     <value>Danger: deliberately schedule an exception in a background task to exercise exception handling. This is not a harmless preview and may end the editor session; save your work first. A dump is not guaranteed: it depends on exception handling and the availability of native exception information.</value>
   </data>
   <data name="SettingsToolTipProgramRenderManager" xml:space="preserve">
-    <value>Select the graphics implementation used by editor render controls: OpenGL or Skia. OpenGL-only options do not configure Skia, even if Skia's own backend is OpenGL. The active implementation is cached after first use; changing this selection does not replace it in the current session. Restart the editor to switch implementations.</value>
+    <value>Select the graphics implementation used by editor render controls. ProGPU is the only available implementation and uses GPU-accelerated rendering through LibreWPF's portable host and ProGPU. The active implementation is cached after first use; changing this selection does not replace it in the current session. Restart the editor to apply a change.</value>
   </data>
   <data name="SettingsToolTipProgramFontFamily" xml:space="preserve">
-    <value>Default font family for text drawn inside the editor canvas, not the application's UI font. The blank item uses the renderer's default-font fallback; unavailable families also fall back. OpenGL refreshes its default font when the setting changes. Skia caches its default font at first use, so restart to apply a change to an already-used Skia renderer. Text with an explicit font is unaffected.</value>
+    <value>Default font family for text drawn inside the editor canvas, not the application's UI font. The blank item uses the renderer's default-font fallback; unavailable families also fall back. ProGPU resolves the default font when drawing, so changes apply to subsequently drawn text without restart. Text with an explicit font is unaffected.</value>
   </data>
   <data name="SettingsToolTipProgramDisableTextAntialiasing" xml:space="preserve">
-    <value>Checked: draw canvas text without glyph antialiasing, giving harder edges.&#xA;Unchecked: enable text antialiasing for smoother edges.&#xA;Applies to text paths in both OpenGL and Skia, not to all shapes or the WPF interface. The drawing code reads it during rendering; no restart is required.</value>
-  </data>
-  <data name="SettingsToolTipProgramMsaa" xml:space="preserve">
-    <value>Multisample antialiasing sample count for the OpenGL implementation only: 0 disables MSAA; available enabled values are 2, 4, and 8 samples. The renderer clamps the configured count to 0–8. It is read when an OpenGL control is initialized and does not reconfigure existing controls. Restart to apply it consistently. This is separate from text antialiasing and does not configure Skia.</value>
-  </data>
-  <data name="SettingsToolTipProgramGraphicsCompatibility" xml:space="preserve">
-    <value>Checked: initialize the OpenGL implementation with OpenGL 3.3 and a compatibility profile.&#xA;Unchecked: request OpenGL 4.5 with a core profile.&#xA;This changes the requested graphics context, not the Skia backend; use it when investigating OpenGL compatibility problems. Existing contexts are not recreated, so restart the editor after changing it.</value>
-  </data>
-  <data name="SettingsToolTipProgramGraphicsLog" xml:space="preserve">
-    <value>Checked: request an OpenGL debug context and send OpenGL debug callback messages to the application's debug log.&#xA;Unchecked: do not enable that callback output.&#xA;OpenGL implementation only; logging may add overhead. Read during context and renderer initialization, so restart to apply. The synchronous-log option is available only while this is checked.</value>
-  </data>
-  <data name="SettingsToolTipProgramGraphicsLogSynchronous" xml:space="preserve">
-    <value>Requires OpenGL graphics logging.&#xA;Checked: enable DebugOutputSynchronous so debug callbacks run synchronously with the OpenGL call that generated them.&#xA;Unchecked: leave callbacks unsynchronized.&#xA;Synchronous output can add rendering overhead but helps associate a message with its originating call. Read at OpenGL initialization; restart to apply. It does not change ordinary application logging or Skia.</value>
-  </data>
-  <data name="SettingsToolTipProgramSkiaBackend" xml:space="preserve">
-    <value>Only used when the graphics implementation is Skia. CPU uses software rendering; OpenGL, DirectX, and DirectX12 create their corresponding Skia render controls (DirectX12 is presented through D3D9On12). The choice is read whenever a new Skia control is created; existing controls keep their backend. Restart to switch all controls. The queue-frame setting applies only to DirectX12.</value>
-  </data>
-  <data name="SettingsToolTipProgramRenderQueueFrames" xml:space="preserve">
-    <value>Number of back-buffer surfaces in the Skia DirectX12/D3D9On12 rendering queue, measured in frames. This page allows 2–5: 2 is double buffering and 3 is triple buffering; the rendering implementation itself clamps to 1–5. More frames allocate more render-target surfaces. The buffer-count change is detected on a subsequent render and rebuilds the buffers, without a restart. Other Skia backends and the OpenGL implementation ignore it.</value>
+    <value>Checked: draw canvas text without glyph antialiasing, giving harder edges.&#xA;Unchecked: enable text antialiasing for smoother edges.&#xA;Applies to canvas text drawn by ProGPU, not to all shapes or the WPF interface. The drawing code reads it during rendering; no restart is required.</value>
   </data>
   <data name="SettingsToolTipProgramPerformancePanel" xml:space="preserve">
     <value>Open the rendering-performance measurement panel to inspect rendering measurements. This opens a separate window; it does not change the selected graphics implementation or other rendering settings.</value>
