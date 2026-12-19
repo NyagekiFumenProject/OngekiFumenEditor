@@ -530,3 +530,23 @@ LibreWPF preview.69 的 `ManagedPortable` 在 Windows 上默认走 SDK 原生 WP
 
 - `Dependences/gemini`：参照 `LanguageCode` 与 `MainWindowRect*` 的持久化方式，在 `Gemini.Properties.Settings`（`Settings.settings` / `Settings.Designer.cs` / `app.config`）新增用户配置项 `PortableWindowPlacements`；`PortableWindowPlacementStore` 改为直接读写 `Settings.Default.PortableWindowPlacements` 并调用 `Settings.Default.Save()`，移除独立 `%LOCALAPPDATA%\...\portable-window-placements.txt` 文件与硬编码目录名。
 - `OngekiFumenEditor`：依托既有的 `ApplicationSettingsBaseInjector` 自动将 `Gemini.Properties.Settings.Default` 接入 `OverlayJsonSettingsProvider`，各子窗口位置统一写入便携 `config.json`（`Gemini.Properties.Settings.PortableWindowPlacements`），无需额外路径配置代码。
+
+### 2026-12-19：全分支代码质量与架构审查重构及性能对比
+
+1. **并发安全与资源生命周期加固**：
+   - `ProGPUOffscreenRenderContext`：统一在 `stateGate` 下维护 `pending` 计数与 `idle` 事件切换，消除复用上下文时跨线程提交与完成的竞态死锁/早释风险，并在 `Dispose()` 中释放 `ManualResetEventSlim`；
+   - `LibreWpfPortableHostBootstrap`：宿主关闭时立即解除 `SilkWindow.StateChanged` 事件订阅，并静态缓存次级窗口激活反射元数据。
+2. **渲染核心层解耦与内存分配削减（`Kernel/Graphics/ProGPU`）**：
+   - 移除 `ProGPUDrawCommandListReplay` 对 `Modules.FumenVisualEditor.Graphics.Drawing.DrawingTargetContext` 的反向模块依赖，删除遗留空壳适配器 `ProGPUOffscreenReplayContextAdapter`，回放与文本测量仅依赖 `IPerfomenceMonitor`；
+   - 将 `Front/Back` 双缓冲槽位内聚到 `ProGPURenderContext`，移除 `ProGPURenderManagerImpl` 的 `contextSlots` 字典并补齐 `cachedRenderControlMap` 线程锁与标准 `ArgumentException` 校验；
+   - 预计算视口变换并脏标记缓存 `BaseTransform`，按帧池化复用 `TexturePatch[]`；修正 `ProGPUStringDrawing.Draw` 在 `Underline | Strike` 组合样式下漏绘删除线的分支缺陷并缓存装饰画笔；
+   - `ProGPURenderControl` 采用写时复制弱引用数组快照 + `PresentationSource` 变更驱动的 O(1) 宿主缓存，复用 `ProGPUCanvasTextureLease`，并修正高分屏非整数 DPI 下的逻辑尺寸截断与物理像素取整。
+3. **`PortableWindow` 跨平台/模板修正、零魔法字符串 MEF 发现与 XAML 命名空间统一**：
+   - `Gemini` `AppBootstrapper`：移除 `ShouldInspectDllForMef` 硬编码的库名前缀与目录名黑名单字符串，改为纯 ECMA-335 元数据规范判定（`!peReader.HasMetadata` 过滤原生库、`!assemblyDef.Culture.IsNil` 按 ECMA-335 II.22.2 过滤多语言卫星资源库）配合以 `typeof(ExportAttribute).Assembly` / `typeof(AppBootstrapper).Assembly` / `SelectAssemblies()` 为种子的 `AssemblyReferences` 可达闭包传播（天然支持直接 `[Export]` 与多跳 `[InheritedExport]` 契约扩展且与目录枚举顺序无关），并精简 `PopulateAssemblySourceUsingAssemblyCatalog` 释放临时 `AssemblyCatalog`；
+   - `Gemini` `PortableWindow`：所有 Win32 P/Invoke 均增加 `OperatingSystem.IsWindows()` 守卫；模板补齐 `NonActiveWindowTitleBrush` 绑定（`SplashScreenView` 同步设置透明失焦标题栏）、无图标窗口自动折叠 `TitleIcon` 空白占位、`ResizeMode.CanMinimize` 禁用最大化按钮；清理 `SettingsView.xaml.cs` 双重 BOM；
+   - 统一清理主仓库 25 个 `.xaml` 与 `Gemini` 2 个 `.xaml` 中遗留的 `xmlns:mah` / `xmlns:mahapps` 前缀为标准 `xmlns:gemini="http://schemas.timjones.io/gemini"` / `xmlns:controls`，移除 `Vector2ExtensionMethod` 恒等扩展与 `OngekiFumenEditor.csproj` 重复属性。
+4. **重构前后实测对比与回归结果**：
+   - 启动期 MEF 扫描：稳态 `208.69 ms`（构建后首启 `281.22 ms`，较初始基线 `3603.83 ms` 提速约 13–17×，首机异常 `23 → 0`，516 个部件完全一致）；
+   - `HasActiveRenderControls`：`439.9 ns (128 B/op) → 39.8–41.0 ns (0 B/op)`；
+   - `1280x720` 标准帧回放：CPU `413.5 us/f → 318.7 us/f`，每帧分配 `44,192 B/f → 18,080 B/f`，与基线逐像素 0 差异（`diffPx=0`）；
+   - `tests/progpu-perf-optimization-check` **50/50**（含零魔法字符串校验、二跳 `[InheritedExport]` 动态插件发现、卫星/无关库零加载校验、全部无参 `PortableWindow` XAML BAML 实例化验证）及 5 套既有回归套件全部通过。
