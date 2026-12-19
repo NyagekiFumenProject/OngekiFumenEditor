@@ -33,6 +33,14 @@ namespace OngekiFumenEditor.Utils
         private static readonly FieldInfo RenderWakeupEventField =
             typeof(ProGpuWpfWindowHost).GetField("RenderWakeupRequested", BindingFlags.Instance | BindingFlags.NonPublic);
 
+        private static readonly object ActivationMetadataGate = new();
+        private static bool s_activationMetadataInitialized;
+        private static Type s_activationType;
+        private static object s_activeActivationsTable;
+        private static MethodInfo s_tryGetActivationMethod;
+        private static MethodInfo s_originalUpdateTickMethod;
+        private static MethodInfo s_originalRenderWakeupMethod;
+
         private static Action<TTarget, TValue> CreatePropertySetter<TTarget, TValue>(string propertyName)
         {
             var setter = typeof(TTarget)
@@ -185,34 +193,58 @@ namespace OngekiFumenEditor.Utils
             AddEventHandler(host, UpdateTickEventField, probe);
         }
 
+        private static bool EnsureActivationMetadata()
+        {
+            if (Volatile.Read(ref s_activationMetadataInitialized))
+                return s_tryGetActivationMethod is not null;
+
+            lock (ActivationMetadataGate)
+            {
+                if (s_activationMetadataInitialized)
+                    return s_tryGetActivationMethod is not null;
+
+                var activationType = typeof(ProGpuWpfWindowHost).Assembly.GetType(
+                    "System.Windows.Media.ProGPU.WpfPortableWindowActivation",
+                    throwOnError: false);
+                var table = activationType
+                    ?.GetField("s_activeActivations", BindingFlags.Static | BindingFlags.NonPublic)
+                    ?.GetValue(null);
+                var tryGetValue = table?.GetType().GetMethod("TryGetValue");
+                var updateTickMethod = activationType?.GetMethod("OnHostUpdateTick", BindingFlags.Instance | BindingFlags.NonPublic);
+                var renderWakeupMethod = activationType?.GetMethod("OnHostRenderWakeupRequested", BindingFlags.Instance | BindingFlags.NonPublic);
+
+                if (activationType is not null &&
+                    table is not null &&
+                    tryGetValue is not null &&
+                    updateTickMethod is not null &&
+                    renderWakeupMethod is not null)
+                {
+                    s_activationType = activationType;
+                    s_activeActivationsTable = table;
+                    s_tryGetActivationMethod = tryGetValue;
+                    s_originalUpdateTickMethod = updateTickMethod;
+                    s_originalRenderWakeupMethod = renderWakeupMethod;
+                }
+
+                Volatile.Write(ref s_activationMetadataInitialized, true);
+                return s_tryGetActivationMethod is not null;
+            }
+        }
+
         private static void InstallBoundedDispatcherFlush(ProGpuWpfWindowHost host, object window)
         {
-            var activationType = typeof(ProGpuWpfWindowHost).Assembly.GetType(
-                "System.Windows.Media.ProGPU.WpfPortableWindowActivation",
-                throwOnError: false);
-            if (activationType is null)
-                return;
-
-            var tableField = activationType.GetField("s_activeActivations", BindingFlags.Static | BindingFlags.NonPublic);
-            var table = tableField?.GetValue(null);
-            var tryGetValue = table?.GetType().GetMethod("TryGetValue");
-            if (tryGetValue is null)
+            if (!EnsureActivationMetadata())
                 return;
 
             var tableArgs = new object[] { window, null };
-            if (!(tryGetValue.Invoke(table, tableArgs) is bool found) || !found || tableArgs[1] is null)
+            if (!(s_tryGetActivationMethod.Invoke(s_activeActivationsTable, tableArgs) is bool found) || !found || tableArgs[1] is null)
                 return;
             var activation = tableArgs[1];
 
-            var updateTickMethod = activationType.GetMethod("OnHostUpdateTick", BindingFlags.Instance | BindingFlags.NonPublic);
-            var renderWakeupMethod = activationType.GetMethod("OnHostRenderWakeupRequested", BindingFlags.Instance | BindingFlags.NonPublic);
-            if (updateTickMethod is null || renderWakeupMethod is null)
-                return;
+            var originalUpdateTick = (EventHandler)Delegate.CreateDelegate(typeof(EventHandler), activation, s_originalUpdateTickMethod);
+            var originalRenderWakeup = (EventHandler)Delegate.CreateDelegate(typeof(EventHandler), activation, s_originalRenderWakeupMethod);
 
-            var originalUpdateTick = (EventHandler)Delegate.CreateDelegate(typeof(EventHandler), activation, updateTickMethod);
-            var originalRenderWakeup = (EventHandler)Delegate.CreateDelegate(typeof(EventHandler), activation, renderWakeupMethod);
-
-            var bridge = new BoundedDispatcherFlushBridge(activation, window, activationType, host);
+            var bridge = new BoundedDispatcherFlushBridge(activation, window, s_activationType, host);
             if (!bridge.IsValid)
                 return;
 
@@ -411,7 +443,7 @@ namespace OngekiFumenEditor.Utils
                         return;
 
                     s_tryPromoteDispatcherTimers(window);
-                    if (TryCloseHostWhenWindowDisposed())
+                    if (TryCloseAndDetachIfDisposed())
                         return;
 
                     SynchronizeWpfOuterSizeFromNative();
@@ -428,7 +460,7 @@ namespace OngekiFumenEditor.Utils
                         if ((updateTick & 31) == 0)
                             Flush("Background");
                     }
-                    TryCloseHostWhenWindowDisposed();
+                    TryCloseAndDetachIfDisposed();
                 }
                 catch (Exception ex)
                 {
@@ -442,12 +474,17 @@ namespace OngekiFumenEditor.Utils
 
             public void OnHostRenderWakeupRequested(object sender, EventArgs e)
             {
-                if (IsDisposed || Interlocked.Exchange(ref isFlushing, 1) != 0)
+                if (IsDisposed)
+                {
+                    DetachNativeWindowStateSubscription();
+                    return;
+                }
+                if (Interlocked.Exchange(ref isFlushing, 1) != 0)
                     return;
                 try
                 {
                     s_tryPromoteDispatcherTimers(window);
-                    TryCloseHostWhenWindowDisposed();
+                    TryCloseAndDetachIfDisposed();
                 }
                 catch (Exception ex)
                 {
@@ -607,9 +644,12 @@ namespace OngekiFumenEditor.Utils
                 s_tryFlushDispatcherOperations(window, priority, FlushBudget);
             }
 
-            private bool TryCloseHostWhenWindowDisposed()
+            private bool TryCloseAndDetachIfDisposed()
             {
-                return tryCloseHostWhenWindowDisposed();
+                var closed = tryCloseHostWhenWindowDisposed();
+                if (closed || IsDisposed)
+                    DetachNativeWindowStateSubscription();
+                return closed;
             }
         }
     }

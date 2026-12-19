@@ -8,6 +8,7 @@ using System.Windows.Media;
 using System.Windows.Media.ProGPU;
 using System.Windows.Threading;
 using OngekiFumenEditor.Kernel.Graphics.DrawCommands;
+using OngekiFumenEditor.Kernel.Graphics.Performence;
 using OngekiFumenEditor.Utils;
 using ProGPU.Backend;
 using ProGPU.Wpf.Interop;
@@ -24,6 +25,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
     {
         private readonly object gate = new();
         private GpuTexture currentTexture;
+        private ProGPUCanvasTextureLease currentLease;
         private EventHandler textureChanged;
         private int pixelWidth;
         private int pixelHeight;
@@ -46,7 +48,11 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
         public GpuTexture CurrentTexture
         {
             get => Volatile.Read(ref currentTexture);
-            set => Volatile.Write(ref currentTexture, value);
+            set
+            {
+                Volatile.Write(ref currentLease, value is null ? null : new ProGPUCanvasTextureLease(value));
+                Volatile.Write(ref currentTexture, value);
+            }
         }
 
         public event EventHandler TextureChanged
@@ -103,9 +109,10 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
 
         public bool TryAcquireGpuTextureLease(out IProGpuTextureLease lease)
         {
-            if (TryGetGpuTexture(out var texture))
+            var cachedLease = Volatile.Read(ref currentLease);
+            if (cachedLease is not null && IsUsable(cachedLease.Texture))
             {
-                lease = new ProGPUCanvasTextureLease(texture);
+                lease = cachedLease;
                 return true;
             }
 
@@ -115,10 +122,16 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
 
         public bool TryAcquireGpuTextureLease(ProGpuWgpuContext requiredContext, out IProGpuTextureLease lease)
         {
-            if (TryGetGpuTexture(requiredContext, out var texture))
+            if (requiredContext is not null)
             {
-                lease = new ProGPUCanvasTextureLease(texture);
-                return true;
+                var cachedLease = Volatile.Read(ref currentLease);
+                if (cachedLease is not null &&
+                    IsUsable(cachedLease.Texture) &&
+                    cachedLease.Texture.Context.SharesDeviceWith(requiredContext))
+                {
+                    lease = cachedLease;
+                    return true;
+                }
             }
 
             lease = null;
@@ -136,6 +149,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
         internal void Reset()
         {
             Volatile.Write(ref currentTexture, null);
+            Volatile.Write(ref currentLease, null);
             lock (gate)
                 textureChanged = null;
         }
@@ -165,12 +179,15 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
     {
         private static readonly object PortableRenderControlsGate = new();
         private static readonly List<WeakReference<ProGPURenderControl>> PortableRenderControls = new();
+        private static volatile WeakReference<ProGPURenderControl>[] s_portableControlRefs =
+            Array.Empty<WeakReference<ProGPURenderControl>>();
 
         private readonly bool designMode;
         private readonly ProGPUCanvasImageProvider imageProvider = new();
         private readonly List<GpuTexture> deferredDisposeTextures = new();
         private readonly ProGPUDrawCommandListReplay replay = new();
 
+        private ProGpuWpfWindowHost cachedWindowHost;
         private ProGpuWpfWindowHost boundHost;
         private ProGpuWgpuContext boundContext;
         private ProGpuCompositor compositor;
@@ -187,54 +204,96 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
 
             if (LibreWpfRuntime.IsActive)
             {
-                lock (PortableRenderControlsGate)
-                {
-                    PortableRenderControls.Add(new WeakReference<ProGPURenderControl>(this));
-                }
+                PresentationSource.AddSourceChangedHandler(this, OnPresentationSourceChanged);
+                RegisterPortableRenderControl(this);
             }
         }
 
         internal ProGPURenderContext CurrentRenderContext { get; set; }
 
-        private static ProGPURenderControl[] GetPortableRenderControlsSnapshot()
+        private void OnPresentationSourceChanged(object sender, SourceChangedEventArgs e)
+        {
+            Volatile.Write(ref cachedWindowHost, null);
+        }
+
+        private static void RegisterPortableRenderControl(ProGPURenderControl control)
         {
             lock (PortableRenderControlsGate)
             {
-                if (PortableRenderControls.Count == 0)
-                    return Array.Empty<ProGPURenderControl>();
-
-                var controls = new List<ProGPURenderControl>(PortableRenderControls.Count);
-                for (var i = PortableRenderControls.Count - 1; i >= 0; i--)
-                {
-                    if (PortableRenderControls[i].TryGetTarget(out var control))
-                        controls.Add(control);
-                    else
-                        PortableRenderControls.RemoveAt(i);
-                }
-
-                return controls.ToArray();
+                PruneDeadEntriesLocked();
+                PortableRenderControls.Add(new WeakReference<ProGPURenderControl>(control));
+                s_portableControlRefs = PortableRenderControls.ToArray();
             }
         }
 
-        private static bool IsHostForWindow(ProGpuWpfWindowHost host, ProGPURenderControl control)
+        private static void PruneDeadControlReferences()
         {
-            if (!control.IsVisible)
+            lock (PortableRenderControlsGate)
+            {
+                if (PruneDeadEntriesLocked())
+                    s_portableControlRefs = PortableRenderControls.ToArray();
+            }
+        }
+
+        private static bool PruneDeadEntriesLocked()
+        {
+            var removed = false;
+            for (var i = PortableRenderControls.Count - 1; i >= 0; i--)
+            {
+                if (!PortableRenderControls[i].TryGetTarget(out _))
+                {
+                    PortableRenderControls.RemoveAt(i);
+                    removed = true;
+                }
+            }
+
+            return removed;
+        }
+
+        private bool MatchesHost(ProGpuWpfWindowHost host)
+        {
+            if (!IsVisible)
                 return false;
 
-            return Window.GetWindow(control) is { } window &&
-                ProGpuWpfDiagnostics.TryGetWindowHost(window, out var controlHost) &&
-                ReferenceEquals(controlHost, host);
+            var resolved = Volatile.Read(ref cachedWindowHost) ?? boundHost;
+            if (resolved is null)
+            {
+                if (Window.GetWindow(this) is not { } window ||
+                    !ProGpuWpfDiagnostics.TryGetWindowHost(window, out resolved) ||
+                    resolved is null)
+                {
+                    return false;
+                }
+
+                Volatile.Write(ref cachedWindowHost, resolved);
+            }
+
+            return ReferenceEquals(resolved, host);
         }
 
         internal static ProGpuWgpuContext TryGetAnyLiveContext()
         {
-            var controls = GetPortableRenderControlsSnapshot();
-            foreach (var control in controls)
+            var refs = s_portableControlRefs;
+            var sawDeadRef = false;
+            for (var i = 0; i < refs.Length; i++)
             {
+                if (!refs[i].TryGetTarget(out var control))
+                {
+                    sawDeadRef = true;
+                    continue;
+                }
+
                 var ctx = Volatile.Read(ref control.boundContext);
                 if (ctx is { IsDisposed: false, IsDeviceLost: false })
+                {
+                    if (sawDeadRef)
+                        PruneDeadControlReferences();
                     return ctx;
+                }
             }
+
+            if (sawDeadRef)
+                PruneDeadControlReferences();
 
             if (LibreWpfRuntime.IsActive)
             {
@@ -257,24 +316,48 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
 
         internal static bool HasActiveRenderControls(ProGpuWpfWindowHost host)
         {
-            var controls = GetPortableRenderControlsSnapshot();
-            foreach (var control in controls)
+            var refs = s_portableControlRefs;
+            var sawDeadRef = false;
+            var active = false;
+            for (var i = 0; i < refs.Length; i++)
             {
-                if (IsHostForWindow(host, control))
-                    return true;
+                if (!refs[i].TryGetTarget(out var control))
+                {
+                    sawDeadRef = true;
+                    continue;
+                }
+
+                if (control.MatchesHost(host))
+                {
+                    active = true;
+                    break;
+                }
             }
 
-            return false;
+            if (sawDeadRef)
+                PruneDeadControlReferences();
+
+            return active;
         }
 
         internal static void NotifyHostRenderTick(ProGpuWpfWindowHost host)
         {
-            var controls = GetPortableRenderControlsSnapshot();
-            foreach (var control in controls)
+            var refs = s_portableControlRefs;
+            var sawDeadRef = false;
+            for (var i = 0; i < refs.Length; i++)
             {
-                if (IsHostForWindow(host, control))
+                if (!refs[i].TryGetTarget(out var control))
+                {
+                    sawDeadRef = true;
+                    continue;
+                }
+
+                if (control.MatchesHost(host))
                     control.RenderFromHostTick();
             }
+
+            if (sawDeadRef)
+                PruneDeadControlReferences();
         }
 
         private void RenderFromHostTick()
@@ -326,10 +409,10 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
             CurrentRenderContext?.RenderFrame();
 
             if (canvasImageSource is not null)
-                drawingContext.DrawImage(canvasImageSource, new Rect(0, 0, logicalSize.X, logicalSize.Y));
+                drawingContext.DrawImage(canvasImageSource, new Rect(0, 0, logicalSize.Width, logicalSize.Height));
         }
 
-        private bool TryEnsureRendererResources(out Vector2 logicalSize)
+        private bool TryEnsureRendererResources(out Size logicalSize)
         {
             logicalSize = default;
 
@@ -363,17 +446,24 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
                 }
             }
 
-            logicalSize = new Vector2((int)w, (int)h);
-            var pixelWidth = (int)(w * scaleX);
-            var pixelHeight = (int)(h * scaleY);
-            if (pixelWidth <= 0 || pixelHeight <= 0)
-                return false;
+            logicalSize = new Size(w, h);
+            var pixelWidth = Math.Max(1, (int)Math.Round(w * scaleX));
+            var pixelHeight = Math.Max(1, (int)Math.Round(h * scaleY));
 
-            if (Window.GetWindow(this) is not { } window)
-                return false;
+            var host = Volatile.Read(ref cachedWindowHost);
+            if (host is null)
+            {
+                if (Window.GetWindow(this) is not { } window ||
+                    !ProGpuWpfDiagnostics.TryGetWindowHost(window, out host) ||
+                    host is null)
+                {
+                    return false;
+                }
 
-            if (!ProGpuWpfDiagnostics.TryGetWindowHost(window, out var host) ||
-                host?.CompositionTarget is not { } target)
+                Volatile.Write(ref cachedWindowHost, host);
+            }
+
+            if (host.CompositionTarget is not { } target)
                 return false;
 
             var context = target.Context;
@@ -384,6 +474,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
             {
                 ReleaseRenderer();
                 boundHost = host;
+                Volatile.Write(ref cachedWindowHost, host);
                 Volatile.Write(ref boundContext, context);
                 boundHost.RenderDeviceRecreated += OnRenderDeviceRecreated;
             }
@@ -425,7 +516,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
             return true;
         }
 
-        internal void PresentCommands(IRenderContext renderContext, DrawCommandList drawCommandList)
+        internal void PresentCommands(IPerfomenceMonitor performanceMonitor, DrawCommandList drawCommandList)
         {
             if (compositor is null || canvasTexture is null || boundContext is null)
                 return;
@@ -440,7 +531,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
 
             replay.Present(
                 visual.Context,
-                renderContext,
+                performanceMonitor,
                 drawCommandList.FrameState,
                 boundContext,
                 compositor,
@@ -469,12 +560,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
             canvasTexture?.Dispose();
             canvasTexture = null;
 
-            foreach (var texture in deferredDisposeTextures)
-            {
-                if (texture is not null && !texture.IsDisposed)
-                    texture.Dispose();
-            }
-            deferredDisposeTextures.Clear();
+            DrainDeferredDisposeTextures();
 
             replayVisual?.Context.Clear();
             replayVisual = null;
@@ -505,7 +591,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
 
         private static bool IsPositive(double value)
         {
-            return !double.IsNaN(value) && !double.IsInfinity(value) && value > 0;
+            return double.IsFinite(value) && value > 0;
         }
     }
 }
