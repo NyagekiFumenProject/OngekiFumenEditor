@@ -7,15 +7,16 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
 {
     internal sealed class ProGPURenderContext : IRenderContext
     {
-        private readonly ProGPURenderManagerImpl manager;
+        private readonly object slotGate = new();
+        private DrawCommandListSlot? frontSlot;
+        private DrawCommandListSlot? backSlot;
         private bool isStart;
         private long prevRenderTimestamp;
 
         public ProGPURenderContext(ProGPURenderManagerImpl manager, ProGPURenderControl renderControl)
         {
-            this.manager = manager ?? throw new ArgumentNullException(nameof(manager));
+            Manager = manager ?? throw new ArgumentNullException(nameof(manager));
             Control = renderControl ?? throw new ArgumentNullException(nameof(renderControl));
-            Manager = manager;
             Control.CurrentRenderContext = this;
         }
 
@@ -33,7 +34,68 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
 
         public void PostDrawCommandList(DrawCommandList drawCommandList, bool autoDispose = true)
         {
-            manager.PostDrawCommandList(this, drawCommandList, autoDispose);
+            Manager.PostDrawCommandList(this, drawCommandList, autoDispose);
+        }
+
+        internal void PostCommandListSlot(DrawCommandList drawCommandList, bool autoDispose)
+        {
+            DrawCommandListSlot? evicted;
+            lock (slotGate)
+            {
+                evicted = backSlot;
+                backSlot = new DrawCommandListSlot(drawCommandList, autoDispose);
+            }
+
+            ReleaseSlot(evicted);
+        }
+
+        internal bool TrySwapCommandListSlot()
+        {
+            DrawCommandListSlot? evicted;
+            lock (slotGate)
+            {
+                if (backSlot is not { } back)
+                    return false;
+
+                evicted = frontSlot;
+                frontSlot = back;
+                backSlot = null;
+            }
+
+            ReleaseSlot(evicted);
+            return true;
+        }
+
+        internal DrawCommandListSlot? TakeFrontCommandListSlot()
+        {
+            lock (slotGate)
+            {
+                var front = frontSlot;
+                frontSlot = null;
+                return front;
+            }
+        }
+
+        internal void ClearCommandListSlots()
+        {
+            DrawCommandListSlot? front;
+            DrawCommandListSlot? back;
+            lock (slotGate)
+            {
+                front = frontSlot;
+                back = backSlot;
+                frontSlot = null;
+                backSlot = null;
+            }
+
+            ReleaseSlot(front);
+            ReleaseSlot(back);
+        }
+
+        private static void ReleaseSlot(DrawCommandListSlot? slot)
+        {
+            if (slot is { AutoDispose: true } value)
+                value.DrawCommandList.Dispose();
         }
 
         public void StartRendering()
@@ -64,8 +126,8 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
 
             OnRender?.Invoke(this, ts);
 
-            if (manager.SwapDrawCommandList(this))
-                manager.PresentDrawCommandList(this);
+            if (TrySwapCommandListSlot())
+                Manager.PresentDrawCommandList(this);
         }
 
         private bool TryUpdateRenderTime(out TimeSpan ts)

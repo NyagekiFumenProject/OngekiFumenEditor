@@ -106,10 +106,13 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
             cachedDisableAntialiasing = ProgramSetting.Default.DisableStringRendererAntialiasing;
         }
 
+        private readonly record struct DecorationPenKey(Vector4 Color, float Thickness);
+
         private readonly ConcurrentDictionary<FontCacheKey, FontResolution> fontCache = new(FontCacheKeyComparer.Instance);
         private readonly ConcurrentDictionary<BoundsKey, LayoutBounds> boundsCache = new();
         private readonly ConcurrentQueue<BoundsKey> boundsCacheOrder = new();
         private readonly ConcurrentDictionary<Vector4, SolidColorBrush> textBrushCache = new();
+        private readonly ConcurrentDictionary<DecorationPenKey, Pen> decorationPenCache = new();
 
         internal static IReadOnlyList<ProGPUFontHandle> DefaultSupportFonts => defaultSupportFonts.Value;
 
@@ -211,6 +214,20 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
             return brush;
         }
 
+        private Pen GetOrCreateDecorationPen(Vector4 color, SolidColorBrush brush, float thickness)
+        {
+            var key = new DecorationPenKey(color, thickness);
+            if (decorationPenCache.TryGetValue(key, out var pen))
+                return pen;
+
+            if (decorationPenCache.Count >= MaxBrushCacheEntries)
+                decorationPenCache.Clear();
+
+            pen = new Pen(brush, thickness);
+            decorationPenCache.TryAdd(key, pen);
+            return pen;
+        }
+
         private static LayoutBounds CalculateLayoutBounds(string text, TtfFont font, int fontSize)
         {
             var layout = new TextLayout(
@@ -287,7 +304,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
 
         internal void Draw(
             SceneDrawingContext context,
-            IRenderContext renderContext,
+            IPerfomenceMonitor performanceMonitor,
             string text,
             Vector2 pos,
             Vector2 scale,
@@ -356,7 +373,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
                 if (thickness <= 0f)
                     thickness = 2f;
 
-                var pen = new Pen(brush, thickness);
+                var pen = GetOrCreateDecorationPen(color, brush, thickness);
                 if (isUnderline)
                 {
                     var underlineY = baseline.Y + (font.UnderlinePosition ?? 0) * metricsScale;
@@ -366,7 +383,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
                         new Vector2(baseline.X + bounds.Right, underlineY),
                         textTransform);
                 }
-                else
+                if (isStrike)
                 {
                     var xHeight = font.XHeight ?? (short)(font.UnitsPerEm / 2);
                     var strikeY = baseline.Y - (xHeight * metricsScale) * 0.5f;
@@ -378,7 +395,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
                 }
             }
 
-            (renderContext.PerfomenceMonitor ?? DummyPerformenceMonitor.Instance).CountDrawCall();
+            (performanceMonitor ?? DummyPerformenceMonitor.Instance).CountDrawCall();
         }
     }
 }

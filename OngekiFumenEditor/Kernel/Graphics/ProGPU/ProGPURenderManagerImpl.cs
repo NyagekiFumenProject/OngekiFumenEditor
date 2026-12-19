@@ -20,18 +20,12 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
     {
         internal const string HighlightShaderKey = "ongeki_progpu_highlight_inner_v1";
 
-        private sealed class ContextSlot
-        {
-            public DrawCommandListSlot? Front;
-            public DrawCommandListSlot? Back;
-        }
-
+        private readonly object contextGate = new();
         private readonly Dictionary<FrameworkElement, ProGPURenderContext> cachedRenderControlMap = new();
-        private readonly Dictionary<IRenderContext, ContextSlot> contextSlots = new();
-        private readonly TaskCompletionSource initTaskSource = new();
+        private readonly TaskCompletionSource initTaskSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly object offscreenGate = new();
         private readonly ProGPUStringDrawing stringDrawing = new();
-        private bool initialized;
+        private int initialized;
         private bool terminated;
         private ProGPUOffscreenRenderLane offscreenLane;
         private Func<WgpuContext> sharedContextOverride;
@@ -47,17 +41,18 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
         /// <inheritdoc />
         public Task WaitForInitializationIsDone(CancellationToken cancellation = default)
         {
-            return initTaskSource.Task;
+            return cancellation.CanBeCanceled
+                ? initTaskSource.Task.WaitAsync(cancellation)
+                : initTaskSource.Task;
         }
 
         /// <inheritdoc />
         public Task InitializeRenderControl(FrameworkElement rc, CancellationToken cancellation = default)
         {
-            CheckRenderControl(rc);
+            _ = EnsureProGPURenderControl(rc);
 
-            if (!initialized)
+            if (Interlocked.Exchange(ref initialized, 1) == 0)
             {
-                initialized = true;
                 Log.LogInfo("ProGPU render manager initialized successfully.");
                 initTaskSource.TrySetResult();
             }
@@ -68,8 +63,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
         /// <inheritdoc />
         public IImage LoadImageFromStream(Stream stream)
         {
-            if (stream is null)
-                throw new ArgumentNullException(nameof(stream));
+            ArgumentNullException.ThrowIfNull(stream);
 
             var decoded = ImageResult.FromStream(stream, ColorComponents.RedGreenBlueAlpha);
             if (decoded is null || decoded.Width <= 0 || decoded.Height <= 0)
@@ -95,51 +89,68 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
         /// <inheritdoc />
         public Task<IRenderContext> GetOrCreateRenderContext(FrameworkElement rc, CancellationToken cancellation = default)
         {
-            var renderControl = CheckRenderControl(rc);
-            if (!cachedRenderControlMap.TryGetValue(renderControl, out var renderContext))
-                renderContext = cachedRenderControlMap[renderControl] = new ProGPURenderContext(this, renderControl);
+            var renderControl = EnsureProGPURenderControl(rc);
+            lock (contextGate)
+            {
+                if (!cachedRenderControlMap.TryGetValue(renderControl, out var renderContext))
+                    renderContext = cachedRenderControlMap[renderControl] = new ProGPURenderContext(this, renderControl);
 
-            return Task.FromResult<IRenderContext>(renderContext);
+                return Task.FromResult<IRenderContext>(renderContext);
+            }
         }
 
         /// <inheritdoc />
         public IReadOnlyList<IRenderContext> GetRenderContexts()
         {
-            return cachedRenderControlMap.Values.Cast<IRenderContext>().ToArray();
+            lock (contextGate)
+            {
+                return cachedRenderControlMap.Values.Cast<IRenderContext>().ToArray();
+            }
         }
 
         /// <inheritdoc />
         public bool RemoveRenderContext(IRenderContext renderContext)
         {
-            if (renderContext is null)
-                throw new ArgumentNullException(nameof(renderContext));
+            ArgumentNullException.ThrowIfNull(renderContext);
 
-            if (contextSlots.Remove(renderContext, out var slot))
+            if (renderContext is ProGPURenderContext typed)
+                typed.ClearCommandListSlots();
+
+            ProGPURenderControl renderControl;
+            lock (contextGate)
             {
-                ReleaseSlot(slot.Front);
-                ReleaseSlot(slot.Back);
-            }
+                var pair = cachedRenderControlMap.FirstOrDefault(x => ReferenceEquals(x.Value, renderContext));
+                if (pair.Key is null)
+                    return false;
 
-            var pair = cachedRenderControlMap.FirstOrDefault(x => ReferenceEquals(x.Value, renderContext));
-            if (pair.Key is null)
-                return false;
+                cachedRenderControlMap.Remove(pair.Key);
+                renderControl = pair.Value.Control;
+            }
 
             renderContext.StopRendering();
             renderContext.Name = default;
             renderContext.PerfomenceMonitor = DummyPerformenceMonitor.Instance;
-            var renderControl = pair.Value.Control;
             renderControl.ReleaseRenderer();
             if (ReferenceEquals(renderControl.CurrentRenderContext, renderContext))
                 renderControl.CurrentRenderContext = null;
 
-            return cachedRenderControlMap.Remove(pair.Key);
+            return true;
         }
 
-        private ProGPURenderControl CheckRenderControl(FrameworkElement rc)
+        private static ProGPURenderControl EnsureProGPURenderControl(FrameworkElement rc)
         {
+            ArgumentNullException.ThrowIfNull(rc);
             if (rc is not ProGPURenderControl renderControl)
-                throw new Exception("renderControl must be ProGPURenderControl object.");
+                throw new ArgumentException($"Render control must be {nameof(ProGPURenderControl)}, actual={rc.GetType().FullName}.", nameof(rc));
             return renderControl;
+        }
+
+        private static ProGPURenderContext EnsureProGPURenderContext(IRenderContext context)
+        {
+            ArgumentNullException.ThrowIfNull(context);
+            if (context is not ProGPURenderContext renderContext)
+                throw new ArgumentException($"Render context must be {nameof(ProGPURenderContext)}, actual={context.GetType().FullName}.", nameof(context));
+            return renderContext;
         }
 
         /// <inheritdoc />
@@ -157,50 +168,27 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
         /// <inheritdoc />
         public void PostDrawCommandList(IRenderContext context, DrawCommandList drawCommandList, bool autoDispose = true)
         {
-            if (context is null)
-                throw new ArgumentNullException(nameof(context));
-            if (drawCommandList is null)
-                throw new ArgumentNullException(nameof(drawCommandList));
-
-            var slot = GetOrCreateSlot(context);
-            var oldBack = slot.Back;
-            slot.Back = new DrawCommandListSlot(drawCommandList, autoDispose);
-            ReleaseSlot(oldBack);
+            var renderContext = EnsureProGPURenderContext(context);
+            ArgumentNullException.ThrowIfNull(drawCommandList);
+            renderContext.PostCommandListSlot(drawCommandList, autoDispose);
         }
 
         /// <inheritdoc />
         public bool SwapDrawCommandList(IRenderContext context)
         {
-            if (context is null)
-                throw new ArgumentNullException(nameof(context));
-
-            var slot = GetOrCreateSlot(context);
-            if (slot.Back is not { } back)
-                return false;
-
-            var oldFront = slot.Front;
-            slot.Front = back;
-            slot.Back = null;
-            ReleaseSlot(oldFront);
-            return true;
+            var renderContext = EnsureProGPURenderContext(context);
+            return renderContext.TrySwapCommandListSlot();
         }
 
         /// <inheritdoc />
         public void PresentDrawCommandList(IRenderContext context)
         {
-            if (context is not ProGPURenderContext renderContext)
-                throw new Exception("renderContext must be ProGPURenderContext object.");
-
-            if (!contextSlots.TryGetValue(context, out var slot))
-                return;
-
-            var front = slot.Front;
-            slot.Front = null;
-            if (front is not { } value)
+            var renderContext = EnsureProGPURenderContext(context);
+            if (renderContext.TakeFrontCommandListSlot() is not { } value)
                 return;
 
             var drawCommandList = value.DrawCommandList;
-            var perfomenceMonitor = context.PerfomenceMonitor ?? DummyPerformenceMonitor.Instance;
+            var perfomenceMonitor = renderContext.PerfomenceMonitor ?? DummyPerformenceMonitor.Instance;
             try
             {
                 if (!drawCommandList.TryBeginPresent())
@@ -211,7 +199,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
                     try
                     {
                         perfomenceMonitor.OnBeforePresent();
-                        renderContext.Control.PresentCommands(context, drawCommandList);
+                        renderContext.Control.PresentCommands(perfomenceMonitor, drawCommandList);
                     }
                     finally
                     {
@@ -230,25 +218,10 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
             }
         }
 
-        private ContextSlot GetOrCreateSlot(IRenderContext context)
-        {
-            if (!contextSlots.TryGetValue(context, out var slot))
-                slot = contextSlots[context] = new ContextSlot();
-            return slot;
-        }
-
-        private static void ReleaseSlot(DrawCommandListSlot? slot)
-        {
-            if (slot is { AutoDispose: true } value)
-                value.DrawCommandList.Dispose();
-        }
-
         /// <inheritdoc />
         public IOffscreenRenderContext CreateOffscreenToImage(OffscreenRenderOptions options)
         {
-            if (options is null)
-                throw new ArgumentNullException(nameof(options));
-
+            ArgumentNullException.ThrowIfNull(options);
             options.Validate();
             return new ProGPUOffscreenRenderContext(GetOrCreateOffscreenLane(), options);
         }
@@ -273,16 +246,19 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
                 lane = offscreenLane;
             }
 
-            foreach (var renderControl in cachedRenderControlMap.Values.Select(x => x.Control).ToArray())
-                renderControl.ReleaseRenderer();
-            cachedRenderControlMap.Clear();
-
-            foreach (var slot in contextSlots.Values)
+            ProGPURenderContext[] contexts;
+            lock (contextGate)
             {
-                ReleaseSlot(slot.Front);
-                ReleaseSlot(slot.Back);
+                contexts = cachedRenderControlMap.Values.ToArray();
+                cachedRenderControlMap.Clear();
             }
-            contextSlots.Clear();
+
+            foreach (var renderContext in contexts)
+            {
+                renderContext.StopRendering();
+                renderContext.ClearCommandListSlots();
+                renderContext.Control.ReleaseRenderer();
+            }
 
             // Waits synchronously: queued requests are cancelled and in-flight requests finish before this returns.
             lane?.Terminate();

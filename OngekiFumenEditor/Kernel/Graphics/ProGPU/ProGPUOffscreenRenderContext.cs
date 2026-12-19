@@ -3,6 +3,7 @@ using System.Numerics;
 using System.Threading;
 using System.Threading.Tasks;
 using OngekiFumenEditor.Kernel.Graphics.DrawCommands;
+using OngekiFumenEditor.Kernel.Graphics.Performence;
 using ProGPU.Backend;
 
 namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
@@ -15,7 +16,6 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
     internal sealed class ProGPUOffscreenRenderContext : IOffscreenRenderContext
     {
         private readonly ProGPUOffscreenRenderLane lane;
-        private readonly ProGPUOffscreenReplayContextAdapter replayContext;
         private readonly object stateGate = new();
         private readonly ManualResetEventSlim idle = new(true);
         private bool disposed;
@@ -26,7 +26,6 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
             this.lane = lane ?? throw new ArgumentNullException(nameof(lane));
             Options = options ?? throw new ArgumentNullException(nameof(options));
             ValidateOptions(options);
-            replayContext = new ProGPUOffscreenReplayContextAdapter(this);
         }
 
         /// <inheritdoc />
@@ -63,8 +62,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
         /// <inheritdoc />
         public Task<IImage> RenderToImageAsync(DrawCommandList drawCommandList, bool autoDispose = true, CancellationToken cancellationToken = default)
         {
-            if (drawCommandList is null)
-                throw new ArgumentNullException(nameof(drawCommandList));
+            ArgumentNullException.ThrowIfNull(drawCommandList);
 
             if (cancellationToken.IsCancellationRequested)
             {
@@ -95,8 +93,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
                 }
                 catch
                 {
-                    pending--;
-                    if (pending == 0)
+                    if (--pending == 0)
                         idle.Set();
 
                     // Keep the same order as the render completion path: set DisposeRequested first, then let EndPresent() do the release.
@@ -125,6 +122,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
 
             // Already submitted renders still complete (they are not cancelled), so wait here for all requests of this context to settle.
             idle.Wait();
+            idle.Dispose();
 
             try
             {
@@ -139,8 +137,11 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
         /// <summary>Request settlement bookkeeping; called by the render lane thread.</summary>
         internal void OnRequestFinished()
         {
-            if (Interlocked.Decrement(ref pending) == 0)
-                idle.Set();
+            lock (stateGate)
+            {
+                if (--pending == 0)
+                    idle.Set();
+            }
         }
 
         /// <summary>Runs one render on the render lane thread.</summary>
@@ -155,7 +156,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
 
             resources.Replay.Present(
                 visual.Context,
-                replayContext,
+                DummyPerformenceMonitor.Instance,
                 drawCommandList.FrameState,
                 resources.Context,
                 resources.Compositor,
