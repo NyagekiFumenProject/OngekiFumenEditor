@@ -25,10 +25,8 @@
     <!--LibreWPF/ProGPU 从 Dependences 下的源码克隆构建并被本工程引用，详见 scripts/build-librewpf-source.ps1-->
     <Import Project="..\scripts\LibreWpfSourceDependencies.props" />
 
-    <!--仅 publish 时启用 RID 与 SingleFile 配置, 避免影响普通 build 的 bin 路径-->
+    <!--仅 publish 时启用 SingleFile 配置, 避免影响普通 build-->
     <PropertyGroup Condition="'$(_IsPublishing)' == 'true' or '$(PublishProtocol)' != ''">
-        <RuntimeIdentifier>win-x64</RuntimeIdentifier>
-        <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
         <SelfContained>false</SelfContained>
         <PublishSingleFile>true</PublishSingleFile>
         <IncludeAllContentForSelfExtract>true</IncludeAllContentForSelfExtract>

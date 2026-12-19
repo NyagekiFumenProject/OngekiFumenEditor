@@ -1114,10 +1114,10 @@ namespace OngekiFumenEditor.Modules.PreviewSvgGenerator.Kernel
                                         continue;
 
                                     if (GetLinesIntersection(
-                                        a.Item1.ToSystemNumericsVector2(),
-                                        a.Item2.ToSystemNumericsVector2(),
-                                        b.Item1.ToSystemNumericsVector2(),
-                                        b.Item2.ToSystemNumericsVector2()) is System.Numerics.Vector2 p)
+                                        a.Item1,
+                                        a.Item2,
+                                        b.Item1,
+                                        b.Item2) is System.Numerics.Vector2 p)
                                         points.Add((float)p.Y);
                                 }
                             }
