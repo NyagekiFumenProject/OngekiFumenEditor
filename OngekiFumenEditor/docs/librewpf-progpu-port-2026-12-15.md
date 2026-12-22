@@ -550,3 +550,24 @@ LibreWPF preview.69 的 `ManagedPortable` 在 Windows 上默认走 SDK 原生 WP
    - `HasActiveRenderControls`：`439.9 ns (128 B/op) → 39.8–41.0 ns (0 B/op)`；
    - `1280x720` 标准帧回放：CPU `413.5 us/f → 318.7 us/f`，每帧分配 `44,192 B/f → 18,080 B/f`，与基线逐像素 0 差异（`diffPx=0`）；
    - `tests/progpu-perf-optimization-check` **50/50**（含零魔法字符串校验、二跳 `[InheritedExport]` 动态插件发现、卫星/无关库零加载校验、全部无参 `PortableWindow` XAML BAML 实例化验证）及 5 套既有回归套件全部通过。
+
+### 2026-12-19：全分支 30 项 Bug 深度审查修复与全量验证
+
+1. **ProGPU 跨线程 `WgpuContext.RenderLock` 同步与离屏/缓存加固**：
+   - `ProGPURenderControl.PresentCommands`、`ProGPUOffscreenRenderContext.RenderCore`、`ProGPUImage` 上传/高亮/`ReadPixels` 与资源释放统一按 `RenderLock → ProGPUImage.gate` 锁序同步；借用窗口设备失效时自动回退无头渲染，队列空闲时及时释放已关闭窗口上下文；
+   - `ProGPUOffscreenRenderContext.Dispose()` 在重新获取 `stateGate` 后释放 `ManualResetEventSlim`，`Finish()`/`Loop()` 补齐异常兜底；无头池化目标在 `CleanColor == null` 时始终清屏防脏像素残留；
+   - `ProGPUImage` 改按 `WgpuDeviceIdentity` 缓存消除次级窗口重复上传与上下文滞留；高亮缓存改为真 LRU + 帧后延迟淘汰 + 着色器失败节流，并修复 `HighlightShader` 预乘 RGB 平方偏暗（升级 `HighlightShaderKey` 为 `v2`）；`RemoveRenderContext` 改为先 `StopRendering()` 再清理槽位。
+2. **ProGPU 绘制、控件与 `CommonDrawingBase` 缺陷修复**：
+   - `ProGPUStringDrawing` 修正 `DrawText` 重复叠加 `Font.Ascender` 偏移及 OpenType `UnderlinePosition` 符号反转，补齐多行 `\n` 度量；
+   - `ProGPUDrawCommandListReplay` 修正短渐变折线 `LinearGradientBrush` 坐标变换、HiDPI `DrawBeam` 缩放与 `TextureWrapT.Repeat` 平铺、接入 `currentProjectionMatrix`、去除高亮 `sigma` 重复缩放并防 `NaN`/`Infinity`；
+   - `ProGPURenderControl` 引入引用计数 `RefCountedGpuTexture` / `ProGPUCanvasTextureLease`、修复 `MatchesHost` 浮窗切宿主后回退旧 `boundHost`、修复 `LimitFPS > 0` 缩放黑屏闪烁；修正 `CommonDrawingBase` 矩阵栈底守卫写反。
+3. **波形面板与便携宿主桥接修复**：
+   - `AudioPlayerToolViewerViewModel` 将波形图块代数、释放标志与缓存全量纳入 `waveformBlocksLock`，补齐 `DrawCommandList` 异常归还、`SuspendWaveformRuntime()` 显存立即释放与非阻塞离屏释放，以及 `Render()` 非正视口守卫；
+   - `LibreWpfPortableHostBootstrap` 双向同步 `Normal`/`Minimized`/`Maximized` 三态，窗口关闭时完全解绑 `UpdateTick`/`RenderWakeupRequested`/`SilkWindow` 事件，外框同步改用 `SetCurrentValue`。
+4. **`Gemini` `PortableWindow`、`AppBootstrapper` 与源码构建/发布脚本修复**：
+   - `PortableWindow` 修复最大化 `WM_NCCALCSIZE` 四边裁切、`WM_NCDESTROY` 自卸载、HiDPI `Left/Top` 物理像素漂移、断屏失屏工作区钳制、最大化/最小化保存保护、`Show*Button`/`IsCloseButtonEnabled` 标题栏与系统菜单权限同步、顶边缩放热区避让标题按钮与 `GetHandle()` 按实例回退；`PortableWindowPlacementStore` 写盘失败回滚缓存；`Generic.xaml` 恢复原生 `ResizeBorderThickness="6"`；
+   - `Gemini.AppBootstrapper` 修复盘符根目录 `IsAncestorDirectory` 误触发全盘扫、按目录深度优先顶层程序集、移除 `GetInstance` 死循环并加固 `OnExit`；
+   - 修复 `scripts/build-librewpf-source.ps1` 联接检测路径，在 `scripts/LibreWpfSourceDependencies.props` 增加 `IncludeLibreWpfSourceAssetsInPublish` 目标将 `DirectWriteForwarder.dll`、`LibreWPF.FluentSymbols.ttf` 与原生运行时 DLL 纳入 `dotnet publish`。
+5. **验证结果**：
+   - `OngekiFumenEditor.sln` Release 与主项目 Debug 均 0 error；
+   - `tests/progpu-perf-optimization-check` **80/80** 通过；实测 `dotnet publish` 全部必需原生/混合/字体资产齐全无冲突；既有 5 套回归套件全数通过。
