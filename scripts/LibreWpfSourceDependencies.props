@@ -78,6 +78,21 @@
         <Copy SourceFiles="@(_ProGpuNativeRuntimeDll)" DestinationFolder="$(TargetDir)" SkipUnchangedFiles="true" Condition="'@(_ProGpuNativeRuntimeDll)' != ''" />
     </Target>
 
+    <!--
+      NAudio 2.3.0 carries a transitive dependency on NAudio.WinForms; even with ExcludeAssets="all",
+      NuGet still emits TransitiveFrameworkReference Microsoft.WindowsDesktop.App.WindowsForms in
+      project.assets.json, which would otherwise leak Microsoft.WindowsDesktop.App into runtimeconfig.json.
+      Strip it before AddTransitiveFrameworkReferences so LibreWPF apps have zero WindowsDesktop dependency.
+    -->
+    <Target Name="_RemoveUnusedWindowsFormsTransitiveFrameworkReference"
+            AfterTargets="ResolvePackageAssets"
+            BeforeTargets="AddTransitiveFrameworkReferences"
+            Condition="'$(UseWindowsForms)' != 'true'">
+        <ItemGroup>
+            <TransitiveFrameworkReference Remove="Microsoft.WindowsDesktop.App.WindowsForms" />
+        </ItemGroup>
+    </Target>
+
     <!-- Ensure dotnet publish / SingleFile output includes mixed-mode DirectWriteForwarder, icon font, and native runtime DLLs. -->
     <Target Name="IncludeLibreWpfSourceAssetsInPublish" AfterTargets="ComputeResolvedFilesToPublishList">
         <ItemGroup>

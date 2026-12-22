@@ -221,6 +221,13 @@
         </Reference>
     </ItemGroup>
 
+    <!-- ModelContextProtocol.AspNetCore requires Microsoft.AspNetCore.App. Declare it as a direct
+         FrameworkReference so LibreWPF.Sdk can keep DisableTransitiveFrameworkReferenceDownloads=true
+         without downloading or referencing Microsoft.WindowsDesktop.App. -->
+    <ItemGroup>
+        <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    </ItemGroup>
+
     <ItemGroup>
         <PackageReference Include="AssetsTools.NET" Version="2.0.12" />
         <PackageReference Include="AssocSupport" Version="1.1.0" />
