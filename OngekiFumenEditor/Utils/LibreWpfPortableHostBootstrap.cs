@@ -92,6 +92,13 @@ namespace OngekiFumenEditor.Utils
             WpfPortableWindowActivation.TryRegisterPresentationCoreClipboardService();
         }
 
+        private static bool IsVSyncDisabledByEnvironment()
+        {
+            var value = Environment.GetEnvironmentVariable("ONGEKI_PROGPU_DISABLE_VSYNC");
+            return string.Equals(value, "1", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
+        }
+
         private static ProGpuWpfWindowHost CreatePortableWindowHost(object window)
         {
             var options = WpfPortableWindowActivation.CreateHostOptions(window);
@@ -102,11 +109,23 @@ namespace OngekiFumenEditor.Utils
                 // rebuilds and lets WPF walk the visual tree directly.
                 SetCompositorOptions(options, CompositorOptions.Default with { EnableGpuHitTesting = false });
             }
-            if (SetSharedRenderDeviceOwner is not null &&
-                Application.Current?.MainWindow is { } mainWindow &&
+
+            var mainWindow = Application.Current?.MainWindow;
+            ProGpuWpfWindowHost ownerHost = null;
+            var hasLiveMainWindowHost =
+                mainWindow is not null &&
                 !ReferenceEquals(window, mainWindow) &&
-                ProGpuWpfDiagnostics.TryGetWindowHost(mainWindow, out var ownerHost) &&
-                ownerHost is not null)
+                ProGpuWpfDiagnostics.TryGetWindowHost(mainWindow, out ownerHost) &&
+                ownerHost is not null;
+
+            // Lock the primary window to the monitor's VBlank cadence (PresentMode.Fifo) so
+            // playback motion is uniform per display refresh without DX12/DWM queue backpressure
+            // stalls or asynchronous scanout judder. Secondary windows are pumped inside the
+            // primary window's VSync-paced loop, so they must stay non-blocking (VSync=false)
+            // to avoid double-waiting VBlank and halving frame rate when floating panes are open.
+            options.VSync = !hasLiveMainWindowHost && !IsVSyncDisabledByEnvironment();
+
+            if (SetSharedRenderDeviceOwner is not null && hasLiveMainWindowHost)
             {
                 // Windows defaults to one render device per top-level host, so every
                 // modal/tool window recompiles the same WebGPU text, vector and bitmap
@@ -254,8 +273,7 @@ namespace OngekiFumenEditor.Utils
             // from the host update tick and bound each flush to a short time slice.
             RemoveEventHandler(host, UpdateTickEventField, originalUpdateTick);
             RemoveEventHandler(host, RenderWakeupEventField, originalRenderWakeup);
-            AddEventHandler(host, UpdateTickEventField, new EventHandler(bridge.OnHostUpdateTick));
-            AddEventHandler(host, RenderWakeupEventField, new EventHandler(bridge.OnHostRenderWakeupRequested));
+            bridge.AttachToHost();
         }
 
         private static void AddEventHandler(object target, FieldInfo field, Delegate handler)
@@ -280,6 +298,9 @@ namespace OngekiFumenEditor.Utils
             private static Func<object, string, TimeSpan?, bool> s_tryFlushDispatcherOperations;
             private static Func<object, bool> s_isDisposedGetter;
             private static int s_pumpingSecondaryHosts;
+            private static long s_lastIdleSecondaryPumpTimestamp;
+            private static readonly long IdleSecondaryPumpIntervalTicks =
+                (long)(Stopwatch.Frequency * 0.016);
 
             private static Func<ProGpuWpfWindowHost, SilkWindow> CreateSilkWindowGetter()
             {
@@ -342,6 +363,9 @@ namespace OngekiFumenEditor.Utils
 
                 try
                 {
+                    var nowTicks = Stopwatch.GetTimestamp();
+                    var idlePumpDue = (nowTicks - Volatile.Read(ref s_lastIdleSecondaryPumpTimestamp)) >= IdleSecondaryPumpIntervalTicks;
+                    var pumpedAnyIdle = false;
                     foreach (var activeHost in WpfPortableWindowActivation.GetActiveHosts())
                     {
                         if (ReferenceEquals(activeHost, currentHost) ||
@@ -349,12 +373,21 @@ namespace OngekiFumenEditor.Utils
                             activeHost.WindowState == ProGpuWpfWindowState.Minimized)
                             continue;
 
+                        var hasUrgentWork =
+                            activeHost.WpfRenderScheduler.HasPendingRenderRequest ||
+                            (activeHost.CompositionTarget?.WpfInvalidationTracker.IsDirty ?? false) ||
+                            ProGPURenderControl.HasActiveRenderControls(activeHost);
+                        if (!hasUrgentWork && !idlePumpDue)
+                            continue;
+                        if (!hasUrgentWork)
+                            pumpedAnyIdle = true;
+
                         try
                         {
                             // Secondary windows have no native loop of their own and are event-driven;
                             // calling DoEvents() while event-driven blocks in the native wait. Pump
-                            // them non-blockingly each frame so WPF layout/invalidation updates land
-                            // deterministically without stalling the main render loop.
+                            // them non-blockingly when dirty/active or at ~60 Hz when idle so WPF
+                            // updates land without duplicating GLFW gamepad polling on every main frame.
                             var silkWindow = GetSilkWindow?.Invoke(activeHost);
                             if (silkWindow is null)
                                 continue;
@@ -378,6 +411,8 @@ namespace OngekiFumenEditor.Utils
                         {
                         }
                     }
+                    if (pumpedAnyIdle)
+                        Volatile.Write(ref s_lastIdleSecondaryPumpTimestamp, nowTicks);
                 }
                 finally
                 {
@@ -390,10 +425,15 @@ namespace OngekiFumenEditor.Utils
             private readonly ProGpuWpfWindowHost host;
             private readonly Action scheduleDeferredHostInput;
             private readonly Func<bool> tryCloseHostWhenWindowDisposed;
+            private readonly EventHandler updateTickHandler;
+            private readonly EventHandler renderWakeupHandler;
             private SilkWindow boundSilkWindow;
             private double lastOuterWidth = double.NaN;
             private double lastOuterHeight = double.NaN;
+            private int outerSizeSyncPending = 3;
             private int isFlushing;
+            private int syncingNativeState;
+            private int detached;
             private int updateTicks;
 
             public BoundedDispatcherFlushBridge(object activation, object window, Type activationType, ProGpuWpfWindowHost host)
@@ -401,6 +441,8 @@ namespace OngekiFumenEditor.Utils
                 this.activation = activation;
                 this.window = window;
                 this.host = host;
+                updateTickHandler = OnHostUpdateTick;
+                renderWakeupHandler = OnHostRenderWakeupRequested;
 
                 EnsureStaticActivationDelegates(activationType);
 
@@ -426,11 +468,43 @@ namespace OngekiFumenEditor.Utils
                 s_tryPromoteDispatcherTimers is not null &&
                 s_tryFlushDispatcherOperations is not null;
 
+            public void AttachToHost()
+            {
+                AddEventHandler(host, UpdateTickEventField, updateTickHandler);
+                AddEventHandler(host, RenderWakeupEventField, renderWakeupHandler);
+                if (window is Window wpfWindow)
+                {
+                    wpfWindow.Closed += OnWpfWindowClosed;
+                    wpfWindow.SizeChanged += OnWpfWindowSizeChanged;
+                }
+                EnsureNativeWindowStateSubscription();
+            }
+
+            private void OnWpfWindowSizeChanged(object sender, SizeChangedEventArgs e)
+            {
+                Volatile.Write(ref outerSizeSyncPending, 3);
+            }
+
+            private void OnNativeWindowResize(Silk.NET.Maths.Vector2D<int> _)
+            {
+                Volatile.Write(ref outerSizeSyncPending, 3);
+            }
+
+            private void OnWpfWindowClosed(object sender, EventArgs e)
+            {
+                DetachAll();
+            }
+
+            private void OnNativeWindowClosing()
+            {
+                DetachAll();
+            }
+
             public void OnHostUpdateTick(object sender, EventArgs e)
             {
-                if (IsDisposed)
+                if (Volatile.Read(ref detached) != 0 || IsDisposed)
                 {
-                    DetachNativeWindowStateSubscription();
+                    DetachAll();
                     return;
                 }
                 if (Interlocked.Exchange(ref isFlushing, 1) != 0)
@@ -440,7 +514,10 @@ namespace OngekiFumenEditor.Utils
                     EnsureNativeWindowStateSubscription();
                     scheduleDeferredHostInput?.Invoke();
                     if (IsDisposed)
+                    {
+                        DetachAll();
                         return;
+                    }
 
                     s_tryPromoteDispatcherTimers(window);
                     if (TryCloseAndDetachIfDisposed())
@@ -474,9 +551,9 @@ namespace OngekiFumenEditor.Utils
 
             public void OnHostRenderWakeupRequested(object sender, EventArgs e)
             {
-                if (IsDisposed)
+                if (Volatile.Read(ref detached) != 0 || IsDisposed)
                 {
-                    DetachNativeWindowStateSubscription();
+                    DetachAll();
                     return;
                 }
                 if (Interlocked.Exchange(ref isFlushing, 1) != 0)
@@ -498,28 +575,65 @@ namespace OngekiFumenEditor.Utils
 
             private void EnsureNativeWindowStateSubscription()
             {
+                if (Volatile.Read(ref detached) != 0)
+                    return;
+
                 var silkWindow = GetSilkWindow?.Invoke(host);
                 if (silkWindow is null || ReferenceEquals(silkWindow, boundSilkWindow))
                     return;
 
                 if (boundSilkWindow is not null)
+                {
                     boundSilkWindow.StateChanged -= OnNativeWindowStateChanged;
+                    boundSilkWindow.Resize -= OnNativeWindowResize;
+                    boundSilkWindow.Closing -= OnNativeWindowClosing;
+                }
 
                 boundSilkWindow = silkWindow;
                 boundSilkWindow.StateChanged += OnNativeWindowStateChanged;
+                boundSilkWindow.Resize += OnNativeWindowResize;
+                boundSilkWindow.Closing += OnNativeWindowClosing;
+                Volatile.Write(ref outerSizeSyncPending, 3);
             }
 
-            private void DetachNativeWindowStateSubscription()
+            private void DetachAll()
             {
+                if (Interlocked.Exchange(ref detached, 1) != 0)
+                    return;
+
+                try
+                {
+                    RemoveEventHandler(host, UpdateTickEventField, updateTickHandler);
+                    RemoveEventHandler(host, RenderWakeupEventField, renderWakeupHandler);
+                }
+                catch
+                {
+                }
+
                 if (boundSilkWindow is not null)
+                {
                     boundSilkWindow.StateChanged -= OnNativeWindowStateChanged;
-                boundSilkWindow = null;
+                    boundSilkWindow.Resize -= OnNativeWindowResize;
+                    boundSilkWindow.Closing -= OnNativeWindowClosing;
+                    boundSilkWindow = null;
+                }
+
+                if (window is Window wpfWindow)
+                {
+                    wpfWindow.Closed -= OnWpfWindowClosed;
+                    wpfWindow.SizeChanged -= OnWpfWindowSizeChanged;
+                }
             }
 
             private void SynchronizeWpfOuterSizeFromNative()
             {
-                if (IsDisposed ||
+                if (Volatile.Read(ref outerSizeSyncPending) <= 0)
+                    return;
+
+                if (Volatile.Read(ref detached) != 0 ||
+                    IsDisposed ||
                     window is not Window wpfWindow ||
+                    !wpfWindow.IsLoaded ||
                     boundSilkWindow is null ||
                     host.WindowState != ProGpuWpfWindowState.Normal ||
                     wpfWindow.WindowState != WindowState.Normal ||
@@ -548,29 +662,33 @@ namespace OngekiFumenEditor.Utils
                 {
                     lastOuterWidth = outerWidth;
                     lastOuterHeight = outerHeight;
+                    Volatile.Write(ref outerSizeSyncPending, 2);
                     return;
                 }
 
+                Interlocked.Decrement(ref outerSizeSyncPending);
+
+                var sizeToContent = wpfWindow.SizeToContent;
                 var width = wpfWindow.Width;
                 var height = wpfWindow.Height;
-                var widthStale = double.IsFinite(width) && Math.Abs(width - outerWidth) > 0.5;
-                var heightStale = double.IsFinite(height) && Math.Abs(height - outerHeight) > 0.5;
+                var widthStale = sizeToContent != SizeToContent.Width && sizeToContent != SizeToContent.WidthAndHeight &&
+                                 double.IsFinite(width) && Math.Abs(width - outerWidth) > 0.5;
+                var heightStale = sizeToContent != SizeToContent.Height && sizeToContent != SizeToContent.WidthAndHeight &&
+                                  double.IsFinite(height) && Math.Abs(height - outerHeight) > 0.5;
                 if (!widthStale && !heightStale)
                     return;
 
-                // Portable native resizes only update the presentation source and
-                // ActualWidth/Height; the TwoWay-bound Width/Height DPs (backed by the
-                // main-window view model's defaults, e.g. 1000x800) stay stale.
-                // Restoring WindowState later re-applies those stale values and snaps
-                // the restored window to the wrong size, so keep the DPs in sync.
+                // Portable native resizes only update the presentation source and ActualWidth/Height;
+                // use SetCurrentValue so TwoWay bindings (e.g. MainWindowViewModel) stay in sync without
+                // clobbering OneWay bindings.
                 var hostWidth = host.Width;
                 var hostHeight = host.Height;
                 try
                 {
                     if (widthStale)
-                        wpfWindow.Width = outerWidth;
+                        wpfWindow.SetCurrentValue(FrameworkElement.WidthProperty, outerWidth);
                     if (heightStale)
-                        wpfWindow.Height = outerHeight;
+                        wpfWindow.SetCurrentValue(FrameworkElement.HeightProperty, outerHeight);
                 }
                 catch (Exception ex)
                 {
@@ -584,50 +702,61 @@ namespace OngekiFumenEditor.Utils
 
             private void OnNativeWindowStateChanged(SilkWindowState nativeState)
             {
-                // GLFW raises StateChanged when the OS restores/maximizes the native
-                // window (taskbar click, Win32 ShowWindow). WPF's portable WindowState is
-                // only updated when WPF itself changes it (title-bar minimize button or
-                // a WindowState setter), so without this sync the host stays at
-                // WindowState=Minimized and ShouldPumpNativeRender() never resumes — the
-                // restored window stays black and stops rendering.
-                if (IsDisposed)
+                // GLFW raises StateChanged for all OS-initiated transitions (taskbar minimize/restore,
+                // Win+Up/Down, Aero Snap, Win32 ShowWindow). Keep WPF and host WindowState synchronized
+                // bidirectionally across Normal, Minimized, and Maximized.
+                if (Volatile.Read(ref detached) != 0 || IsDisposed)
                 {
-                    DetachNativeWindowStateSubscription();
+                    DetachAll();
                     return;
                 }
 
-                if (nativeState == SilkWindowState.Minimized)
-                    return;
+                Volatile.Write(ref outerSizeSyncPending, 3);
+                var (targetWpfState, targetHostState) = nativeState switch
+                {
+                    SilkWindowState.Minimized => (WindowState.Minimized, ProGpuWpfWindowState.Minimized),
+                    SilkWindowState.Maximized => (WindowState.Maximized, ProGpuWpfWindowState.Maximized),
+                    _ => (WindowState.Normal, ProGpuWpfWindowState.Normal)
+                };
 
                 var wpfWindow = window as Window;
-                if (host.WindowState != ProGpuWpfWindowState.Minimized &&
-                    wpfWindow?.WindowState != WindowState.Minimized)
-                    return;
-
-                var targetHostState = nativeState switch
+                if (host.WindowState == targetHostState &&
+                    (wpfWindow is null || wpfWindow.WindowState == targetWpfState))
                 {
-                    SilkWindowState.Maximized => ProGpuWpfWindowState.Maximized,
-                    _ => ProGpuWpfWindowState.Normal
-                };
+                    return;
+                }
 
                 void Apply()
                 {
-                    if (IsDisposed)
+                    if (Volatile.Read(ref detached) != 0 || IsDisposed)
                         return;
 
-                    var targetWpfState = targetHostState == ProGpuWpfWindowState.Maximized
-                        ? WindowState.Maximized
-                        : WindowState.Normal;
-                    if (window is Window wpf && wpf.WindowState == WindowState.Minimized)
-                    {
-                        // Propagates through Window._OnWindowStateChanged →
-                        // PortableWindowActivationService.SetWindowState → Host.SetWindowState
-                        // and RequestRenderAndWakeNativeLoop().
-                        wpf.WindowState = targetWpfState;
-                    }
+                    if (Interlocked.Exchange(ref syncingNativeState, 1) != 0)
+                        return;
 
-                    if (host.WindowState == ProGpuWpfWindowState.Minimized)
-                        host.SetWindowState(targetHostState);
+                    try
+                    {
+                        if (window is Window wpf && wpf.WindowState != targetWpfState)
+                        {
+                            // Propagates through Window._OnWindowStateChanged →
+                            // PortableWindowActivationService.SetWindowState → Host.SetWindowState.
+                            wpf.WindowState = targetWpfState;
+                        }
+
+                        if (host.WindowState != targetHostState)
+                            host.SetWindowState(targetHostState);
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        DetachAll();
+                    }
+                    catch (InvalidOperationException)
+                    {
+                    }
+                    finally
+                    {
+                        Interlocked.Exchange(ref syncingNativeState, 0);
+                    }
                 }
 
                 if (window is DependencyObject dispatcherObject && !dispatcherObject.Dispatcher.CheckAccess())
@@ -648,7 +777,7 @@ namespace OngekiFumenEditor.Utils
             {
                 var closed = tryCloseHostWhenWindowDisposed();
                 if (closed || IsDisposed)
-                    DetachNativeWindowStateSubscription();
+                    DetachAll();
                 return closed;
             }
         }
