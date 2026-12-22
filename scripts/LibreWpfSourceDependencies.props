@@ -108,4 +108,20 @@
             </ResolvedFileToPublish>
         </ItemGroup>
     </Target>
+
+    <!-- ProGPU.Backend.Dx12.targets marks its win-x64 native DLLs, manifests, and licenses with
+         ExcludeFromSingleFile=true, leaking 11 loose files beside the single-file .exe.
+         Embed them into the bundle so publish output contains only the .exe and Resources/;
+         IncludeAllContentForSelfExtract=true extracts them together into AppContext.BaseDirectory. -->
+    <Target Name="EmbedProGpuDx12PayloadInSingleFile"
+            AfterTargets="IncludeLibreWpfSourceAssetsInPublish"
+            BeforeTargets="_ComputeFilesToBundle"
+            Condition="'$(PublishSingleFile)' == 'true'">
+        <ItemGroup>
+            <ResolvedFileToPublish Update="@(ResolvedFileToPublish)"
+                                   Condition="'$(_ProGpuDx12Payload)' != '' And $([System.String]::Copy('%(ResolvedFileToPublish.FullPath)').Replace('\','/').StartsWith($([System.String]::Copy('$(_ProGpuDx12Payload)').Replace('\','/')), System.StringComparison.OrdinalIgnoreCase))">
+                <ExcludeFromSingleFile>false</ExcludeFromSingleFile>
+            </ResolvedFileToPublish>
+        </ItemGroup>
+    </Target>
 </Project>

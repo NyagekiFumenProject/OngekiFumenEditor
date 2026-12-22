@@ -780,5 +780,6 @@ git show -s --format='%h %ad %s%n%p' --date=iso <mergeCommit>      # 同步 merg
 - 修复：
   - [FileLogOutput.cs](file:///f:/OngekiFumenEditor/OngekiFumenEditor/Utils/Logs/DefaultImpls/FileLogOutput.cs)：`filePath is null` 时 `WriteLog` 仅入队缓存并返回 `Task.CompletedTask`，`WaitForWriteDone` 提前返回；`Init()` 加锁发布 `filePath` 后统一冲刷早期日志；为 fire-and-forget 批次任务标记异常已观察（显式 `await` 调用方仍可观测异常）。
   - [AppBootstrapper.cs](file:///f:/OngekiFumenEditor/OngekiFumenEditor/AppBootstrapper.cs)：`FinishExceptionHandlingAsync` 在 `!IsGUIMode` 时输出到 `Console.Error` 而不弹出 GUI 崩溃窗。
-- 验证：本地发布 SingleFile 实测 `OngekiFumenEditor.CommandLine.exe --help` 正常输出完整帮助并零转储退出（`Dumps=0`），`OngekiFumenEditor.exe` 静默启动就绪零异常零转储；并将验证 `Build Program(LibreWPF)` CI 产物端到端通过。
+- 验证：本地发布 SingleFile 实测 `OngekiFumenEditor.CommandLine.exe --help` 正常输出完整帮助并零转储退出（`Dumps=0`），`OngekiFumenEditor.exe` 静默启动就绪零异常零转储；并验证 `Build Program(LibreWPF)` CI 产物端到端通过。
+- 补充（单文件发布目录收敛，[LibreWpfSourceDependencies.props](file:///f:/OngekiFumenEditor/scripts/LibreWpfSourceDependencies.props)）：新增 `EmbedProGpuDx12PayloadInSingleFile` 目标，在 `_ComputeFilesToBundle` 前清除来自 `ProGPU.Backend.Dx12`（`$(_ProGpuDx12Payload)`）的 11 个原生 DLL/清单/许可文件的 `ExcludeFromSingleFile=true`，使 `Build Program(LibreWPF)` 发布目录与经典 WPF 版一致仅保留 `Resources/`、`OngekiFumenEditor.exe`、`OngekiFumenEditor.CommandLine.exe`（自解压后随 `wgpu_native.dll` 同目录释放，本地与 CI 产物均实测双程序启动正常且 `Dumps=0`）。
 - Avalonia：本次仅修改 WPF 树，`Avalonia/` 业务代码未改动，不改变现有同步点 `8b2940785`。
