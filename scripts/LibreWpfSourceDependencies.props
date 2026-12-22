@@ -77,4 +77,35 @@
         </ItemGroup>
         <Copy SourceFiles="@(_ProGpuNativeRuntimeDll)" DestinationFolder="$(TargetDir)" SkipUnchangedFiles="true" Condition="'@(_ProGpuNativeRuntimeDll)' != ''" />
     </Target>
+
+    <!-- Ensure dotnet publish / SingleFile output includes mixed-mode DirectWriteForwarder, icon font, and native runtime DLLs. -->
+    <Target Name="IncludeLibreWpfSourceAssetsInPublish" AfterTargets="ComputeResolvedFilesToPublishList">
+        <ItemGroup>
+            <_LibreWpfPublishDirectWrite Include="$(ProGpuWpfManagedReferenceRoot)DirectWriteForwarder.dll" Condition="Exists('$(ProGpuWpfManagedReferenceRoot)DirectWriteForwarder.dll')" />
+            <_LibreWpfPublishFont Include="$(ProGpuWpfManagedReferenceRoot)LibreWPF\Fonts\*.ttf" />
+            <_LibreWpfPublishTransportNative Include="$(PkgLibreWPF_Transport)\runtimes\win-x64\native\*.dll" Condition="'$(PkgLibreWPF_Transport)' != ''" />
+            <_LibreWpfPublishProGpuNative Include="$(PkgProGPU_Backend_Native)\runtimes\win-x64\native\*.dll" Condition="'$(PkgProGPU_Backend_Native)' != ''" />
+
+            <_LibreWpfCandidatePublishFile Include="@(_LibreWpfPublishDirectWrite)">
+                <RelativePath>%(Filename)%(Extension)</RelativePath>
+                <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+            </_LibreWpfCandidatePublishFile>
+            <_LibreWpfCandidatePublishFile Include="@(_LibreWpfPublishFont)">
+                <RelativePath>LibreWPF\Fonts\%(Filename)%(Extension)</RelativePath>
+                <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+            </_LibreWpfCandidatePublishFile>
+            <_LibreWpfCandidatePublishFile Include="@(_LibreWpfPublishTransportNative);@(_LibreWpfPublishProGpuNative)">
+                <RelativePath>%(Filename)%(Extension)</RelativePath>
+                <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+            </_LibreWpfCandidatePublishFile>
+
+            <_LibreWpfExistingPublishByRelPath Include="@(ResolvedFileToPublish->'%(RelativePath)')" />
+            <_LibreWpfCandidateByRelPath Include="@(_LibreWpfCandidatePublishFile->'%(RelativePath)')" OriginalPath="%(Identity)" />
+            <_LibreWpfNewPublishRelPath Include="@(_LibreWpfCandidateByRelPath)" Exclude="@(_LibreWpfExistingPublishByRelPath)" />
+            <ResolvedFileToPublish Include="@(_LibreWpfNewPublishRelPath->'%(OriginalPath)')">
+                <RelativePath>%(Identity)</RelativePath>
+                <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+            </ResolvedFileToPublish>
+        </ItemGroup>
+    </Target>
 </Project>

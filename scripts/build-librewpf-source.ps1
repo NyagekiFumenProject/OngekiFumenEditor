@@ -50,7 +50,7 @@ if (-not (Test-Path (Join-Path $progpuRoot "src\ProGPU.Backend\ProGPU.Backend.cs
 # LibreWPF's project files expect the pinned ProGPU checkout at external/ProGPU.
 # Point that path at the Dependences/ProGPU clone so both repositories use one source tree.
 $progpuLink = Join-Path $wpfRoot "external\ProGPU"
-$expectedProgpuProject = Join-Path $progpuLink "src\ProGPU.Wpf\ProGPU.Wpf.csproj"
+$expectedProgpuProject = Join-Path $progpuLink "src\ProGPU.Backend\ProGPU.Backend.csproj"
 $linkNeedsRepair = $true
 if (Test-Path $expectedProgpuProject) {
     $linkItem = Get-Item -LiteralPath $progpuLink -Force
@@ -76,6 +76,10 @@ if ($linkNeedsRepair) {
             # with its own nested ProGPU clone. Keep the single Dependences/ProGPU tree.
             Remove-Item -LiteralPath $progpuLink -Recurse -Force
         }
+    }
+    $externalDir = Split-Path -Parent $progpuLink
+    if (-not (Test-Path $externalDir)) {
+        New-Item -ItemType Directory -Path $externalDir -Force | Out-Null
     }
     New-Item -ItemType Junction -Path $progpuLink -Target $progpuRoot | Out-Null
 }
