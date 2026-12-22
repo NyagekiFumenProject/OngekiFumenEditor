@@ -18,7 +18,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
     [PartCreationPolicy(CreationPolicy.Shared)]
     public sealed class ProGPURenderManagerImpl : IRenderManagerImpl
     {
-        internal const string HighlightShaderKey = "ongeki_progpu_highlight_inner_v1";
+        internal const string HighlightShaderKey = "ongeki_progpu_highlight_inner_v2";
 
         private readonly object contextGate = new();
         private readonly Dictionary<FrameworkElement, ProGPURenderContext> cachedRenderControlMap = new();
@@ -113,9 +113,6 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
         {
             ArgumentNullException.ThrowIfNull(renderContext);
 
-            if (renderContext is ProGPURenderContext typed)
-                typed.ClearCommandListSlots();
-
             ProGPURenderControl renderControl;
             lock (contextGate)
             {
@@ -128,6 +125,8 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
             }
 
             renderContext.StopRendering();
+            if (renderContext is ProGPURenderContext typed)
+                typed.ClearCommandListSlots();
             renderContext.Name = default;
             renderContext.PerfomenceMonitor = DummyPerformenceMonitor.Instance;
             renderControl.ReleaseRenderer();
@@ -258,6 +257,8 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
                 renderContext.StopRendering();
                 renderContext.ClearCommandListSlots();
                 renderContext.Control.ReleaseRenderer();
+                if (ReferenceEquals(renderContext.Control.CurrentRenderContext, renderContext))
+                    renderContext.Control.CurrentRenderContext = null;
             }
 
             // Waits synchronously: queued requests are cancelled and in-flight requests finish before this returns.

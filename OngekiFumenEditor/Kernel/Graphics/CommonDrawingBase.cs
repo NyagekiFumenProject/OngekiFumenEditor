@@ -27,7 +27,8 @@ namespace OngekiFumenEditor.Kernel.Graphics
         public bool PopOverrideModelMatrix(out Matrix4x4 modelMatrix)
         {
             modelMatrix = Matrix4x4.Identity;
-            if (modelMatrices.Count == 0)
+            // Keep the initial Identity sentinel so GetOverrideModelMatrix().Peek() never throws.
+            if (modelMatrices.Count <= 1)
                 return false;
 
             modelMatrix = modelMatrices.Pop();
@@ -81,7 +82,7 @@ namespace OngekiFumenEditor.Kernel.Graphics
         public bool PopOverrideProjectionMatrix(out Matrix4x4 projectionMatrix)
         {
             projectionMatrix = Matrix4x4.Identity;
-            if (projectionMatrices.Count <= 1)
+            if (projectionMatrices.Count == 0)
                 return false;
 
             projectionMatrix = projectionMatrices.Pop();

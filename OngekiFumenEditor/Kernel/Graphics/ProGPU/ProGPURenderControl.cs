@@ -24,8 +24,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
     internal sealed class ProGPUCanvasImageProvider : IProGpuContextTextureLeaseSource, IProGpuInvalidatingTextureSource, IPortableNativeImageSource
     {
         private readonly object gate = new();
-        private GpuTexture currentTexture;
-        private ProGPUCanvasTextureLease currentLease;
+        private RefCountedGpuTexture currentRefTexture;
         private EventHandler textureChanged;
         private int pixelWidth;
         private int pixelHeight;
@@ -45,14 +44,16 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
         public double DpiX => 96d;
         public double DpiY => 96d;
 
-        public GpuTexture CurrentTexture
+        internal void SetCurrentTexture(RefCountedGpuTexture refTexture)
         {
-            get => Volatile.Read(ref currentTexture);
-            set
+            RefCountedGpuTexture previous;
+            lock (gate)
             {
-                Volatile.Write(ref currentLease, value is null ? null : new ProGPUCanvasTextureLease(value));
-                Volatile.Write(ref currentTexture, value);
+                previous = currentRefTexture;
+                currentRefTexture = refTexture;
             }
+
+            previous?.Release();
         }
 
         public event EventHandler TextureChanged
@@ -77,10 +78,13 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
 
         public bool TryGetGpuTexture(out GpuTexture texture)
         {
-            var current = Volatile.Read(ref currentTexture);
-            if (IsUsable(current))
+            RefCountedGpuTexture current;
+            lock (gate)
+                current = currentRefTexture;
+
+            if (current is not null && IsUsable(current.Texture))
             {
-                texture = current;
+                texture = current.Texture;
                 return true;
             }
 
@@ -96,10 +100,13 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
                 return false;
             }
 
-            var current = Volatile.Read(ref currentTexture);
-            if (IsUsable(current) && current.Context.SharesDeviceWith(requiredContext))
+            RefCountedGpuTexture current;
+            lock (gate)
+                current = currentRefTexture;
+
+            if (current is not null && IsUsable(current.Texture) && current.Texture.Context.SharesDeviceWith(requiredContext))
             {
-                texture = current;
+                texture = current.Texture;
                 return true;
             }
 
@@ -109,11 +116,15 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
 
         public bool TryAcquireGpuTextureLease(out IProGpuTextureLease lease)
         {
-            var cachedLease = Volatile.Read(ref currentLease);
-            if (cachedLease is not null && IsUsable(cachedLease.Texture))
+            lock (gate)
             {
-                lease = cachedLease;
-                return true;
+                if (currentRefTexture is not null &&
+                    IsUsable(currentRefTexture.Texture) &&
+                    currentRefTexture.TryAddRef())
+                {
+                    lease = new ProGPUCanvasTextureLease(currentRefTexture);
+                    return true;
+                }
             }
 
             lease = null;
@@ -124,13 +135,16 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
         {
             if (requiredContext is not null)
             {
-                var cachedLease = Volatile.Read(ref currentLease);
-                if (cachedLease is not null &&
-                    IsUsable(cachedLease.Texture) &&
-                    cachedLease.Texture.Context.SharesDeviceWith(requiredContext))
+                lock (gate)
                 {
-                    lease = cachedLease;
-                    return true;
+                    if (currentRefTexture is not null &&
+                        IsUsable(currentRefTexture.Texture) &&
+                        currentRefTexture.Texture.Context.SharesDeviceWith(requiredContext) &&
+                        currentRefTexture.TryAddRef())
+                    {
+                        lease = new ProGPUCanvasTextureLease(currentRefTexture);
+                        return true;
+                    }
                 }
             }
 
@@ -148,30 +162,88 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
 
         internal void Reset()
         {
-            Volatile.Write(ref currentTexture, null);
-            Volatile.Write(ref currentLease, null);
+            RefCountedGpuTexture previous;
             lock (gate)
+            {
+                previous = currentRefTexture;
+                currentRefTexture = null;
                 textureChanged = null;
+            }
+
+            previous?.Release();
         }
 
         private static bool IsUsable(GpuTexture texture)
         {
             return texture is { IsDisposed: false } &&
-                   texture.Context is { IsDisposed: false };
+                   texture.Context is { IsDisposed: false, IsDeviceLost: false };
+        }
+    }
+
+    internal sealed class RefCountedGpuTexture
+    {
+        private readonly GpuTexture texture;
+        private int refCount = 1;
+
+        public RefCountedGpuTexture(GpuTexture texture)
+        {
+            this.texture = texture ?? throw new ArgumentNullException(nameof(texture));
+        }
+
+        public GpuTexture Texture => texture;
+
+        public bool TryAddRef()
+        {
+            while (true)
+            {
+                var current = Volatile.Read(ref refCount);
+                if (current <= 0)
+                    return false;
+                if (Interlocked.CompareExchange(ref refCount, current + 1, current) == current)
+                    return true;
+            }
+        }
+
+        public void Release()
+        {
+            if (Interlocked.Decrement(ref refCount) != 0)
+                return;
+
+            if (texture.IsDisposed)
+                return;
+
+            var ctx = texture.Context;
+            if (ctx is not null)
+            {
+                lock (ctx.RenderLock)
+                {
+                    if (!texture.IsDisposed)
+                        texture.Dispose();
+                }
+            }
+            else
+            {
+                texture.Dispose();
+            }
         }
     }
 
     internal sealed class ProGPUCanvasTextureLease : IProGpuTextureLease
     {
-        public ProGPUCanvasTextureLease(GpuTexture texture)
+        private readonly RefCountedGpuTexture owner;
+        private int disposed;
+
+        public ProGPUCanvasTextureLease(RefCountedGpuTexture owner)
         {
-            Texture = texture;
+            this.owner = owner ?? throw new ArgumentNullException(nameof(owner));
         }
 
-        public GpuTexture Texture { get; }
+        public GpuTexture Texture => owner.Texture;
 
         public void Dispose()
         {
+            if (Interlocked.Exchange(ref disposed, 1) == 0)
+                owner.Release();
         }
     }
 
@@ -184,14 +256,13 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
 
         private readonly bool designMode;
         private readonly ProGPUCanvasImageProvider imageProvider = new();
-        private readonly List<GpuTexture> deferredDisposeTextures = new();
         private readonly ProGPUDrawCommandListReplay replay = new();
 
         private ProGpuWpfWindowHost cachedWindowHost;
         private ProGpuWpfWindowHost boundHost;
         private ProGpuWgpuContext boundContext;
         private ProGpuCompositor compositor;
-        private GpuTexture canvasTexture;
+        private RefCountedGpuTexture canvasTextureRef;
         private ImageSource canvasImageSource;
         private ProGpuDrawingVisual replayVisual;
         private int canvasPixelWidth;
@@ -210,6 +281,24 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
         }
 
         internal ProGPURenderContext CurrentRenderContext { get; set; }
+
+        internal static bool TryGetHostFrameSyncState(
+            IRenderContext renderContext,
+            out bool isVSyncActive,
+            out long presentedFrameCount)
+        {
+            if (renderContext is ProGPURenderContext { Control: { } control } &&
+                control.boundHost is { } host)
+            {
+                isVSyncActive = host.CompositionTarget?.Context is { IsDisposed: false, VSync: true };
+                presentedFrameCount = host.PresentedFrameCount;
+                return true;
+            }
+
+            isVSyncActive = false;
+            presentedFrameCount = 0;
+            return false;
+        }
 
         private void OnPresentationSourceChanged(object sender, SourceChangedEventArgs e)
         {
@@ -255,7 +344,8 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
             if (!IsVisible)
                 return false;
 
-            var resolved = Volatile.Read(ref cachedWindowHost) ?? boundHost;
+            // Never fall back to stale boundHost after PresentationSource changes (e.g. AvalonDock float/undock).
+            var resolved = Volatile.Read(ref cachedWindowHost);
             if (resolved is null)
             {
                 if (Window.GetWindow(this) is not { } window ||
@@ -366,11 +456,14 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
                 return;
 
             var previousImageSource = canvasImageSource;
-            var prepared = TryEnsureRendererResources(out _);
-            if (prepared && !ReferenceEquals(previousImageSource, canvasImageSource))
+            var prepared = TryEnsureRendererResources(out _, out var textureRecreated);
+            if (!prepared)
+                return;
+
+            if (!ReferenceEquals(previousImageSource, canvasImageSource))
                 InvalidateVisual();
 
-            CurrentRenderContext?.RenderFrame();
+            CurrentRenderContext?.RenderFrame(forceRender: textureRecreated);
         }
 
         protected override void OnRenderSizeChanged(SizeChangedInfo sizeInfo)
@@ -389,9 +482,10 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
                 standaloneFrameScheduled = false;
                 if (designMode)
                     return;
-                var prepared = TryEnsureRendererResources(out _);
-                CurrentRenderContext?.RenderFrame();
-                if (prepared)
+                var prepared = TryEnsureRendererResources(out _, out var textureRecreated);
+                // Keep invoking RenderFrame once even when minimized so FumenVisualEditor can signal its first-frame TCS.
+                CurrentRenderContext?.RenderFrame(forceRender: true);
+                if (prepared || textureRecreated)
                     InvalidateVisual();
             }));
         }
@@ -403,18 +497,19 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
             if (designMode)
                 return;
 
-            if (!TryEnsureRendererResources(out var logicalSize))
+            if (!TryEnsureRendererResources(out var logicalSize, out var textureRecreated))
                 return;
 
-            CurrentRenderContext?.RenderFrame();
+            CurrentRenderContext?.RenderFrame(forceRender: textureRecreated);
 
             if (canvasImageSource is not null)
                 drawingContext.DrawImage(canvasImageSource, new Rect(0, 0, logicalSize.Width, logicalSize.Height));
         }
 
-        private bool TryEnsureRendererResources(out Size logicalSize)
+        private bool TryEnsureRendererResources(out Size logicalSize, out bool textureRecreated)
         {
             logicalSize = default;
+            textureRecreated = false;
 
             var presentationSource = PresentationSource.FromVisual(this);
             if (Visibility != Visibility.Visible || presentationSource is null)
@@ -479,38 +574,53 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
                 boundHost.RenderDeviceRecreated += OnRenderDeviceRecreated;
             }
 
-            DrainDeferredDisposeTextures();
-
             if (compositor is null)
             {
-                compositor = new ProGpuCompositor(
-                    context,
-                    TextureFormat.Rgba8Unorm,
-                    ProGpuCompositorOptions.Default with { EnableGpuHitTesting = false });
+                lock (context.RenderLock)
+                {
+                    if (context.IsDisposed || context.IsDeviceLost)
+                        return false;
+
+                    compositor = new ProGpuCompositor(
+                        context,
+                        TextureFormat.Rgba8Unorm,
+                        ProGpuCompositorOptions.Default with { EnableGpuHitTesting = false });
+                }
             }
 
-            if (canvasTexture is null || pixelWidth != canvasPixelWidth || pixelHeight != canvasPixelHeight)
+            if (canvasTextureRef is null || canvasTextureRef.Texture.IsDisposed || pixelWidth != canvasPixelWidth || pixelHeight != canvasPixelHeight)
             {
-                var newTexture = new GpuTexture(
-                    context,
-                    (uint)pixelWidth,
-                    (uint)pixelHeight,
-                    TextureFormat.Rgba8Unorm,
-                    TextureUsage.RenderAttachment | TextureUsage.CopySrc | TextureUsage.CopyDst | TextureUsage.TextureBinding,
-                    "Ongeki Editor Canvas",
-                    alphaMode: GpuTextureAlphaMode.Premultiplied);
+                GpuTexture newTexture;
+                lock (context.RenderLock)
+                {
+                    if (context.IsDisposed || context.IsDeviceLost)
+                        return false;
 
-                if (canvasTexture is not null)
-                    deferredDisposeTextures.Add(canvasTexture);
+                    newTexture = new GpuTexture(
+                        context,
+                        (uint)pixelWidth,
+                        (uint)pixelHeight,
+                        TextureFormat.Rgba8Unorm,
+                        TextureUsage.RenderAttachment | TextureUsage.CopySrc | TextureUsage.CopyDst | TextureUsage.TextureBinding,
+                        "Ongeki Editor Canvas",
+                        alphaMode: GpuTextureAlphaMode.Premultiplied);
+                }
 
-                canvasTexture = newTexture;
+                var newRef = new RefCountedGpuTexture(newTexture);
+                // Add a second ref for imageProvider so both control and active host leases own independent ref counts.
+                newRef.TryAddRef();
+
+                var oldRef = canvasTextureRef;
+                canvasTextureRef = newRef;
                 canvasPixelWidth = pixelWidth;
                 canvasPixelHeight = pixelHeight;
                 imageProvider.PixelWidth = pixelWidth;
                 imageProvider.PixelHeight = pixelHeight;
-                imageProvider.CurrentTexture = canvasTexture;
+                imageProvider.SetCurrentTexture(newRef);
                 canvasImageSource = PortableNativeImageSourceFactory.Create(imageProvider);
                 imageProvider.RaiseTextureChanged();
+                oldRef?.Release();
+                textureRecreated = true;
             }
 
             return true;
@@ -518,35 +628,51 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
 
         internal void PresentCommands(IPerfomenceMonitor performanceMonitor, DrawCommandList drawCommandList)
         {
-            if (compositor is null || canvasTexture is null || boundContext is null)
+            var textureRef = canvasTextureRef;
+            var context = boundContext;
+            if (compositor is null || textureRef is null || context is null)
                 return;
 
-            if (CurrentRenderContext is not { } context)
+            if (CurrentRenderContext is not { } renderContext)
                 return;
 
-            var manager = context.Manager;
+            var manager = renderContext.Manager;
             var visual = replayVisual ??= new ProGpuDrawingVisual();
-            visual.Context.Clear();
-            visual.Size = new Vector2(canvasPixelWidth, canvasPixelHeight);
 
-            replay.Present(
-                visual.Context,
-                performanceMonitor,
-                drawCommandList.FrameState,
-                boundContext,
-                compositor,
-                manager.StringDrawing,
-                drawCommandList.Commands);
+            lock (context.RenderLock)
+            {
+                if (context.IsDisposed || context.IsDeviceLost || textureRef.Texture.IsDisposed)
+                    return;
 
-            compositor.RenderOffscreen(
-                visual,
-                (uint)canvasPixelWidth,
-                (uint)canvasPixelHeight,
-                canvasTexture,
-                0f,
-                1f,
-                clearColor: drawCommandList.FrameState.CleanColor,
-                loadExistingContents: drawCommandList.FrameState.CleanColor is null);
+                visual.Context.Clear();
+                visual.Size = new Vector2(canvasPixelWidth, canvasPixelHeight);
+
+                try
+                {
+                    replay.Present(
+                        visual.Context,
+                        performanceMonitor,
+                        drawCommandList.FrameState,
+                        context,
+                        compositor,
+                        manager.StringDrawing,
+                        drawCommandList.Commands);
+
+                    compositor.RenderOffscreen(
+                        visual,
+                        (uint)canvasPixelWidth,
+                        (uint)canvasPixelHeight,
+                        textureRef.Texture,
+                        0f,
+                        1f,
+                        clearColor: drawCommandList.FrameState.CleanColor,
+                        loadExistingContents: drawCommandList.FrameState.CleanColor is null);
+                }
+                finally
+                {
+                    replay.DrainDeferredTextureDisposals();
+                }
+            }
         }
 
         internal void ReleaseRenderer()
@@ -554,34 +680,41 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
             if (boundHost is not null)
                 boundHost.RenderDeviceRecreated -= OnRenderDeviceRecreated;
 
-            compositor?.Dispose();
-            compositor = null;
+            var ctx = boundContext;
+            if (ctx is not null)
+            {
+                lock (ctx.RenderLock)
+                {
+                    compositor?.Dispose();
+                    compositor = null;
+                    replay.ResetState();
+                }
+            }
+            else
+            {
+                compositor?.Dispose();
+                compositor = null;
+                replay.ResetState();
+            }
 
-            canvasTexture?.Dispose();
-            canvasTexture = null;
-
-            DrainDeferredDisposeTextures();
+            imageProvider.Reset();
+            var oldRef = canvasTextureRef;
+            canvasTextureRef = null;
+            oldRef?.Release();
 
             replayVisual?.Context.Clear();
             replayVisual = null;
-            replay.ResetState();
 
-            imageProvider.Reset();
             canvasImageSource = null;
             canvasPixelWidth = 0;
             canvasPixelHeight = 0;
             boundHost = null;
             Volatile.Write(ref boundContext, null);
-        }
 
-        private void DrainDeferredDisposeTextures()
-        {
-            foreach (var texture in deferredDisposeTextures)
-            {
-                if (texture is not null && !texture.IsDisposed)
-                    texture.Dispose();
-            }
-            deferredDisposeTextures.Clear();
+            if (Dispatcher.CheckAccess())
+                InvalidateVisual();
+            else
+                Dispatcher.BeginInvoke(DispatcherPriority.Render, new Action(InvalidateVisual));
         }
 
         private void OnRenderDeviceRecreated(object sender, EventArgs e)

@@ -122,7 +122,11 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
 
             // Already submitted renders still complete (they are not cancelled), so wait here for all requests of this context to settle.
             idle.Wait();
-            idle.Dispose();
+            lock (stateGate)
+            {
+                // Re-entering stateGate guarantees any concurrent OnRequestFinished() has exited idle.Set() before idle.Dispose().
+                idle.Dispose();
+            }
 
             try
             {
@@ -150,57 +154,74 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
             ArgumentNullException.ThrowIfNull(resources);
             Options.EnsureViewportMatches(drawCommandList.FrameState);
 
-            var visual = resources.Visual;
-            visual.Context.Clear();
-            visual.Size = new Vector2(Options.Width, Options.Height);
+            var context = resources.Context;
+            var clearColor = drawCommandList.FrameState.CleanColor ?? Vector4.Zero;
 
-            resources.Replay.Present(
-                visual.Context,
-                DummyPerformenceMonitor.Instance,
-                drawCommandList.FrameState,
-                resources.Context,
-                resources.Compositor,
-                resources.StringDrawing,
-                drawCommandList.Commands);
-
-            if (resources.IsSharedDevice)
+            // Serialize all GPU work against window rendering and WgpuContext.Dispose() via RenderLock.
+            lock (context.RenderLock)
             {
-                GpuTexture outputTexture = null;
+                if (context.IsDisposed || context.IsDeviceLost)
+                    throw new ProGPUDeviceLostException("The ProGPU offscreen context lost its device before rendering.");
+
+                var visual = resources.Visual;
+                visual.Context.Clear();
+                visual.Size = new Vector2(Options.Width, Options.Height);
+
                 try
                 {
-                    outputTexture = resources.CreateOwnedOutputTexture(Options.Width, Options.Height);
+                    resources.Replay.Present(
+                        visual.Context,
+                        DummyPerformenceMonitor.Instance,
+                        drawCommandList.FrameState,
+                        context,
+                        resources.Compositor,
+                        resources.StringDrawing,
+                        drawCommandList.Commands);
+
+                    if (resources.IsSharedDevice)
+                    {
+                        GpuTexture outputTexture = null;
+                        try
+                        {
+                            outputTexture = resources.CreateOwnedOutputTexture(Options.Width, Options.Height);
+                            resources.Compositor.RenderOffscreen(
+                                visual,
+                                (uint)Options.Width,
+                                (uint)Options.Height,
+                                outputTexture,
+                                0f,
+                                1f,
+                                clearColor: clearColor,
+                                loadExistingContents: false);
+                            return new ProGPUImage(outputTexture);
+                        }
+                        catch
+                        {
+                            if (outputTexture is not null && !outputTexture.IsDisposed)
+                                outputTexture.Dispose();
+                            throw;
+                        }
+                    }
+
+                    var target = resources.GetOrCreateReadbackTarget(this, Options.Width, Options.Height);
                     resources.Compositor.RenderOffscreen(
                         visual,
                         (uint)Options.Width,
                         (uint)Options.Height,
-                        outputTexture,
+                        target,
                         0f,
                         1f,
-                        clearColor: drawCommandList.FrameState.CleanColor,
-                        loadExistingContents: drawCommandList.FrameState.CleanColor is null);
-                    return new ProGPUImage(outputTexture);
+                        clearColor: clearColor,
+                        loadExistingContents: false);
+
+                    var pixels = target.ReadPixels();
+                    return new ProGPUImage(pixels, Options.Width, Options.Height);
                 }
-                catch
+                finally
                 {
-                    if (outputTexture is not null && !outputTexture.IsDisposed)
-                        outputTexture.Dispose();
-                    throw;
+                    resources.Replay.DrainDeferredTextureDisposals();
                 }
             }
-
-            var target = resources.GetOrCreateReadbackTarget(this, Options.Width, Options.Height);
-            resources.Compositor.RenderOffscreen(
-                visual,
-                (uint)Options.Width,
-                (uint)Options.Height,
-                target,
-                0f,
-                1f,
-                clearColor: drawCommandList.FrameState.CleanColor,
-                loadExistingContents: drawCommandList.FrameState.CleanColor is null);
-
-            var pixels = target.ReadPixels();
-            return new ProGPUImage(pixels, Options.Width, Options.Height);
         }
     }
 }

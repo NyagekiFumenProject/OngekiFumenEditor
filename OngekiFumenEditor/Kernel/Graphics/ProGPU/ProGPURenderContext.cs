@@ -10,7 +10,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
         private readonly object slotGate = new();
         private DrawCommandListSlot? frontSlot;
         private DrawCommandListSlot? backSlot;
-        private bool isStart;
+        private volatile bool isStart;
         private long prevRenderTimestamp;
 
         public ProGPURenderContext(ProGPURenderManagerImpl manager, ProGPURenderControl renderControl)
@@ -116,12 +116,12 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
             isStart = false;
         }
 
-        internal void RenderFrame()
+        internal void RenderFrame(bool forceRender = false)
         {
             if (!isStart)
                 return;
 
-            if (!TryUpdateRenderTime(out var ts))
+            if (!TryUpdateRenderTime(forceRender, out var ts))
                 return;
 
             OnRender?.Invoke(this, ts);
@@ -130,7 +130,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
                 Manager.PresentDrawCommandList(this);
         }
 
-        private bool TryUpdateRenderTime(out TimeSpan ts)
+        private bool TryUpdateRenderTime(bool forceRender, out TimeSpan ts)
         {
             var curRenderTimestamp = Stopwatch.GetTimestamp();
 
@@ -143,7 +143,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
 
             ts = Stopwatch.GetElapsedTime(prevRenderTimestamp, curRenderTimestamp);
             var limitFPS = LimitFPS;
-            if (limitFPS > 0 && ts.TotalSeconds < 1.0 / limitFPS)
+            if (!forceRender && limitFPS > 0 && ts.TotalSeconds < 1.0 / limitFPS)
                 return false;
 
             prevRenderTimestamp = curRenderTimestamp;

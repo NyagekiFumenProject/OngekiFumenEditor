@@ -248,17 +248,27 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
             var top = float.PositiveInfinity;
             var right = float.NegativeInfinity;
             var bottom = float.NegativeInfinity;
+            var firstLineAscent = font.UnitsPerEm > 0 ? font.Ascender * (fontSize / (float)font.UnitsPerEm) : 0f;
+            var currentLineY = glyphs[0].Position.Y;
             var penX = 0f;
             var index = 0;
 
             while (index < glyphs.Count)
             {
+                if (MathF.Abs(glyphs[index].Position.Y - currentLineY) > 0.01f)
+                {
+                    currentLineY = glyphs[index].Position.Y;
+                    penX = 0f;
+                }
+
                 var runFont = glyphs[index].Font;
                 var runStart = penX;
                 var advance = 0f;
                 var runCount = 0;
 
-                while (index < glyphs.Count && ReferenceEquals(glyphs[index].Font, runFont))
+                while (index < glyphs.Count &&
+                       ReferenceEquals(glyphs[index].Font, runFont) &&
+                       MathF.Abs(glyphs[index].Position.Y - currentLineY) <= 0.01f)
                 {
                     var glyph = glyphs[index];
                     var glyphAdvance = glyph.Glyph.Advance;
@@ -273,8 +283,9 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
                     continue;
 
                 var runScale = fontSize / (float)runFont.UnitsPerEm;
-                var runTop = -runFont.Ascender * runScale;
-                var runBottom = -runFont.Descender * runScale;
+                var lineBaseline = currentLineY - firstLineAscent;
+                var runTop = lineBaseline - runFont.Ascender * runScale;
+                var runBottom = lineBaseline - runFont.Descender * runScale;
 
                 left = Math.Min(left, runStart);
                 right = Math.Max(right, runStart + advance);
@@ -335,6 +346,9 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
                 bounds.Left + origin.X * (bounds.Right - bounds.Left),
                 -bounds.Top - origin.Y * (bounds.Bottom - bounds.Top));
             var baseline = new Vector2(-offsetPos.X, offsetPos.Y);
+            var metricsScale = font.UnitsPerEm > 0 ? fontSize / (float)font.UnitsPerEm : 0f;
+            // ProGPU TextLayout already offsets glyph Y by Font.Ascender * metricsScale, so DrawText expects the text-box top-left.
+            var textOrigin = new Vector2(baseline.X, baseline.Y - font.Ascender * metricsScale);
 
             var textTransform =
                 Matrix4x4.CreateScale(scale.X, scale.Y, 1f) *
@@ -353,7 +367,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
                 font,
                 fontSize,
                 brush,
-                baseline,
+                textOrigin,
                 textTransform,
                 isBold: syntheticBold,
                 isItalic: syntheticItalic,
@@ -366,9 +380,8 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
 
             var isUnderline = (style & FontStyle.Underline) != 0;
             var isStrike = (style & FontStyle.Strike) != 0;
-            if (isUnderline || isStrike)
+            if ((isUnderline || isStrike) && metricsScale > 0f)
             {
-                var metricsScale = fontSize / (float)font.UnitsPerEm;
                 var thickness = (font.UnderlineThickness ?? 0) * metricsScale;
                 if (thickness <= 0f)
                     thickness = 2f;
@@ -376,7 +389,9 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
                 var pen = GetOrCreateDecorationPen(color, brush, thickness);
                 if (isUnderline)
                 {
-                    var underlineY = baseline.Y + (font.UnderlinePosition ?? 0) * metricsScale;
+                    // OpenType post.underlinePosition is Y-up (negative below baseline); subtract in Y-down space.
+                    var underlinePosFUnits = font.UnderlinePosition ?? (short)(-font.UnitsPerEm / 10);
+                    var underlineY = baseline.Y - underlinePosFUnits * metricsScale;
                     context.DrawLine(
                         pen,
                         new Vector2(baseline.X + bounds.Left, underlineY),

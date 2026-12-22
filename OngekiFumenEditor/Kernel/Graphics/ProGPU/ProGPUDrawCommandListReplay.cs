@@ -70,6 +70,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
         private readonly Dictionary<CirclePenKey, Pen> circlePenCache = new();
         private readonly Dictionary<int, PatchArrayBucket> patchArrayPools = new();
         private readonly List<PatchArrayBucket> patchArrayBucketList = new(8);
+        private readonly List<GpuTexture> deferredTextureDisposals = new();
         private int totalPooledPatchElements;
 
         private IPerfomenceMonitor performanceMonitor = DummyPerformenceMonitor.Instance;
@@ -78,7 +79,10 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
         private ProGPUStringDrawing stringDrawing;
 
         private VisibleRect viewRelativeRect;
+        private float renderScaleX = 1f;
+        private float renderScaleY = 1f;
         private Matrix4x4 viewportTransform;
+        private Matrix4x4 ndcToPixelTransform;
         private Matrix4x4 currentModelMatrix;
         private Matrix4x4 currentViewMatrix;
         private Matrix4x4 currentProjectionMatrix;
@@ -91,7 +95,10 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
             {
                 if (baseTransformDirty)
                 {
-                    cachedBaseTransform = currentModelMatrix * currentViewMatrix * viewportTransform;
+                    var projectionToPixel = (currentProjectionMatrix == default || currentProjectionMatrix.IsIdentity)
+                        ? viewportTransform
+                        : currentProjectionMatrix * ndcToPixelTransform;
+                    cachedBaseTransform = currentModelMatrix * currentViewMatrix * projectionToPixel;
                     baseTransformDirty = false;
                 }
 
@@ -99,12 +106,30 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
             }
         }
 
+        public void DrainDeferredTextureDisposals()
+        {
+            if (deferredTextureDisposals.Count == 0)
+                return;
+
+            for (var i = 0; i < deferredTextureDisposals.Count; i++)
+            {
+                var texture = deferredTextureDisposals[i];
+                if (texture is not null && !texture.IsDisposed)
+                    texture.Dispose();
+            }
+
+            deferredTextureDisposals.Clear();
+        }
+
         public void ResetState()
         {
+            DrainDeferredTextureDisposals();
             performanceMonitor = DummyPerformenceMonitor.Instance;
             gpuContext = null;
             compositor = null;
             stringDrawing = null;
+            renderScaleX = 1f;
+            renderScaleY = 1f;
             modelMatrixStack.Clear();
             viewMatrixStack.Clear();
             projectionMatrixStack.Clear();
@@ -141,14 +166,22 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
             currentModelMatrix = frameState.ModelMatrix;
             currentViewMatrix = frameState.ViewMatrix;
             currentProjectionMatrix = frameState.ProjectionMatrix;
+            renderScaleX = frameState.RenderScaleX > 0f && float.IsFinite(frameState.RenderScaleX) ? frameState.RenderScaleX : 1f;
+            renderScaleY = frameState.RenderScaleY > 0f && float.IsFinite(frameState.RenderScaleY) ? frameState.RenderScaleY : 1f;
 
             viewRelativeRect = new VisibleRect(
                 new Vector2(frameState.ViewWidth, 0),
                 new Vector2(0, frameState.ViewHeight));
+            var halfW = frameState.ViewWidth * 0.5f;
+            var halfH = frameState.ViewHeight * 0.5f;
             viewportTransform =
                 Matrix4x4.CreateScale(1f, -1f, 1f) *
-                Matrix4x4.CreateTranslation(frameState.ViewWidth * 0.5f, frameState.ViewHeight * 0.5f, 0f) *
-                Matrix4x4.CreateScale(frameState.RenderScaleX, frameState.RenderScaleY, 1f);
+                Matrix4x4.CreateTranslation(halfW, halfH, 0f) *
+                Matrix4x4.CreateScale(renderScaleX, renderScaleY, 1f);
+            ndcToPixelTransform =
+                Matrix4x4.CreateScale(halfW, -halfH, 1f) *
+                Matrix4x4.CreateTranslation(halfW, halfH, 0f) *
+                Matrix4x4.CreateScale(renderScaleX, renderScaleY, 1f);
             baseTransformDirty = true;
         }
 
@@ -198,7 +231,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
                     SetCurrentViewMatrix(setCurrentViewMatrixCommand.Matrix);
                     break;
                 case SetCurrentProjectionMatrixCommand setCurrentProjectionMatrixCommand:
-                    currentProjectionMatrix = setCurrentProjectionMatrixCommand.Matrix;
+                    SetCurrentProjectionMatrix(setCurrentProjectionMatrixCommand.Matrix);
                     break;
                 case SetCurrentRectCommand setCurrentRectCommand:
                     viewRelativeRect = setCurrentRectCommand.Rect;
@@ -213,7 +246,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
                     break;
                 case PushProjectionMatrixCommand pushProjectionMatrixCommand:
                     projectionMatrixStack.Push(currentProjectionMatrix);
-                    currentProjectionMatrix = pushProjectionMatrixCommand.Matrix;
+                    SetCurrentProjectionMatrix(pushProjectionMatrixCommand.Matrix);
                     break;
                 case PopModelMatrixCommand:
                     SetCurrentModelMatrix(PopMatrix(modelMatrixStack, nameof(PopModelMatrixCommand)));
@@ -222,7 +255,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
                     SetCurrentViewMatrix(PopMatrix(viewMatrixStack, nameof(PopViewMatrixCommand)));
                     break;
                 case PopProjectionMatrixCommand:
-                    currentProjectionMatrix = PopMatrix(projectionMatrixStack, nameof(PopProjectionMatrixCommand));
+                    SetCurrentProjectionMatrix(PopMatrix(projectionMatrixStack, nameof(PopProjectionMatrixCommand)));
                     break;
                 case DrawLinesCommand drawLinesCommand:
                     DrawLines(context, drawLinesCommand.Points, drawLinesCommand.LineWidth);
@@ -278,6 +311,12 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
         private void SetCurrentViewMatrix(Matrix4x4 matrix)
         {
             currentViewMatrix = matrix;
+            baseTransformDirty = true;
+        }
+
+        private void SetCurrentProjectionMatrix(Matrix4x4 matrix)
+        {
+            currentProjectionMatrix = matrix;
             baseTransformDirty = true;
         }
 
@@ -416,7 +455,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
                     continue;
 
                 var length = Vector2.Distance(start.Point, end.Point);
-                if (!(length > 0f))
+                if (!float.IsFinite(length) || !(length > 0f))
                     continue;
 
                 var dash = NormalizeDash(start.Dash);
@@ -482,9 +521,12 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
             for (var i = run.StartIndex; i < endExclusive; i++)
             {
                 ref readonly var segment = ref segments[i];
+                // Compositor evaluates LinearGradientBrush in post-baseTransform screen pixel space.
+                var transformedStart = Vector2.Transform(segment.StartPoint, baseTransform);
+                var transformedEnd = Vector2.Transform(segment.EndPoint, baseTransform);
                 var brush = new LinearGradientBrush(
-                    segment.StartPoint,
-                    segment.EndPoint,
+                    transformedStart,
+                    transformedEnd,
                     new[]
                     {
                         new GradientStop(segment.StartColor, 0f),
@@ -883,8 +925,9 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
             GpuTexture gpuTexture;
             if (highlight)
             {
-                var sigma = 5f * MaxAxisScale(baseTransform);
-                gpuTexture = image.GetOrCreateHighlightTexture(gpuContext, compositor, sigma);
+                // Highlight blur runs in native texture space; baseTransform already scales the drawn sprite by DPI/model zoom.
+                const float sigma = 5f;
+                gpuTexture = image.GetOrCreateHighlightTexture(gpuContext, compositor, sigma, deferredTextureDisposals);
             }
             else
             {
@@ -902,7 +945,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
             {
                 var instance = instances[i];
                 var size = instance.Size;
-                if (size.X == 0f || size.Y == 0f)
+                if (!float.IsFinite(size.X) || !float.IsFinite(size.Y) || size.X == 0f || size.Y == 0f)
                     continue;
 
                 var width = Math.Abs(size.X);
@@ -947,7 +990,7 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
             var progress = command.Progress;
             var widthFactor = MathUtils.SmoothStep(-1f, 0f, progress) * (1f - MathUtils.SmoothStep(1f, 2f, progress));
             var actualWidth = widthFactor * command.Width;
-            if (actualWidth <= 0f)
+            if (!float.IsFinite(actualWidth) || !(actualWidth > 0f))
                 return;
 
             var gpuTexture = ResolveTexture(command.Texture);
@@ -957,10 +1000,50 @@ namespace OngekiFumenEditor.Kernel.Graphics.ProGPU
             var beamTransform =
                 Matrix4x4.CreateTranslation(-pivot.X, -pivot.Y, 0f) *
                 Matrix4x4.CreateRotationZ(-command.Rotate) *
-                Matrix4x4.CreateTranslation(pivot.X, pivot.Y, 0f);
+                Matrix4x4.CreateTranslation(pivot.X, pivot.Y, 0f) *
+                Matrix4x4.CreateScale(renderScaleX, renderScaleY, 1f);
             var sourceRect = new SceneRect(0f, 0f, gpuTexture.Width, gpuTexture.Height);
             var patchColor = IsOpaqueWhite(command.Color) ? (Vector4?)null : command.Color;
-            if (patchColor is null)
+            var repeatY = command.Texture is ProGPUImage beamImg && beamImg.TextureWrapT == TextureWrapMode.Repeat && gpuTexture.Height > 0 && height > 0f;
+            if (repeatY)
+            {
+                var tileHeight = Math.Max(1f, gpuTexture.Height * (actualWidth / Math.Max(1f, gpuTexture.Width)));
+                var tileCount = Math.Clamp((int)MathF.Ceiling(rect.Height / tileHeight), 1, 64);
+                var patches = RentPatchArray(tileCount);
+                var topY = rect.Y;
+                var endY = rect.Y + rect.Height;
+                var written = 0;
+                for (var t = 0; t < tileCount && topY < endY; t++)
+                {
+                    var segH = Math.Min(tileHeight, endY - topY);
+                    var srcH = sourceRect.Height * (segH / tileHeight);
+                    patches[written++] = new TexturePatch(
+                        new SceneRect(0f, 0f, sourceRect.Width, srcH),
+                        new SceneRect(rect.X, topY, rect.Width, segH),
+                        Matrix3x2.Identity,
+                        color: patchColor,
+                        colorBlendMode: VertexColorBlendMode.Modulate);
+                    topY += segH;
+                }
+
+                if (written < tileCount)
+                {
+                    var trimmed = RentPatchArray(written);
+                    patches.AsSpan(0, written).CopyTo(trimmed);
+                    patches = trimmed;
+                }
+
+                context.Commands.Add(new RenderCommand
+                {
+                    Type = RenderCommandType.DrawTexture,
+                    Texture = gpuTexture,
+                    TexturePatches = patches,
+                    Rect = default,
+                    Transform = beamTransform,
+                    TextureSamplingMode = TextureSamplingMode.Linear
+                });
+            }
+            else if (patchColor is null)
             {
                 context.Commands.Add(new RenderCommand
                 {
