@@ -83,11 +83,11 @@ jobs:
       with:
         path: .\OngekiFumenEditor\version.json
     - name: Restore dependencies
-      run: dotnet restore .\OngekiFumenEditor.sln -p:BuildLibreWpfSourceDependencies=false
+      run: dotnet restore .\OngekiFumenEditor.sln -p:BuildLibreWpfSourceDependencies=false -p:_IsPublishing=true
     - name: Publish OngekiFumenEditor
-      run: dotnet publish .\OngekiFumenEditor\OngekiFumenEditor.csproj -c ${{ env.Configuration }} -p:BuildLibreWpfSourceDependencies=false -o C:\ogkrEditorBuild\
+      run: dotnet publish .\OngekiFumenEditor\OngekiFumenEditor.csproj --no-restore -c ${{ env.Configuration }} -p:BuildLibreWpfSourceDependencies=false -o C:\ogkrEditorBuild\
     - name: Publish OngekiFumenEditor.CommandLine
-      run: dotnet publish .\OngekiFumenEditor.CommandLine\OngekiFumenEditor.CommandLine.csproj -c ${{ env.Configuration }} -p:BuildLibreWpfSourceDependencies=false -o C:\editorCmdBuild\
+      run: dotnet publish .\OngekiFumenEditor.CommandLine\OngekiFumenEditor.CommandLine.csproj --no-restore -c ${{ env.Configuration }} -p:BuildLibreWpfSourceDependencies=false -o C:\editorCmdBuild\
     - name: Combine CommandLine into OngekiFumenEditor
       run: xcopy "C:\editorCmdBuild\" "C:\ogkrEditorBuild\" /E /Y /I
     - name: Delete unused .xml files
