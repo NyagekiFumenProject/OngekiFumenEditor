@@ -2,6 +2,8 @@ name: Deploy Browser to GitHub and Cloudflare Pages
 
 on:
   push:
+    branches-ignore:
+      - libreWPF
   workflow_dispatch:
 
 permissions:

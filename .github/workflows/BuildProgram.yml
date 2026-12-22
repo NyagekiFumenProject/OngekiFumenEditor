@@ -1,7 +1,9 @@
-name: Build Program
+name: Build Program(WPF)
 
 on:
   push:
+    branches-ignore:
+      - libreWPF
   workflow_dispatch:
     inputs:
       BuildBranch:
