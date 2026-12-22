@@ -21,9 +21,9 @@
 	url = https://github.com/NyagekiFumenProject/OngekiFumenEditor.wiki.git
 [submodule "Dependences/LibreWPF"]
 	path = Dependences/LibreWPF
-	url = https://github.com/wieslawsoltes/LibreWPF.git
-	branch = progpu-rendering-port
+	url = https://github.com/NyagekiFumenProject/LibreWPF.git
+	branch = ogkr
 [submodule "Dependences/ProGPU"]
 	path = Dependences/ProGPU
-	url = https://github.com/wieslawsoltes/ProGPU.git
-	branch = main
+	url = https://github.com/NyagekiFumenProject/ProGPU.git
+	branch = ogkr
