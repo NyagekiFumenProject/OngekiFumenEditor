@@ -68,7 +68,7 @@ namespace OngekiFumenEditor.Kernel.Audio.NAudioImpl.Music
 
         public string SchedulerName => $"DefaultMusicPlayer Playing Updater";
 
-        public TimeSpan ScheduleCallLoopInterval => TimeSpan.FromMilliseconds(1000.0 / 60);
+        public TimeSpan ScheduleCallLoopInterval => TimeSpan.FromMilliseconds(100);
 
         public bool IsAvaliable
         {
@@ -298,9 +298,9 @@ namespace OngekiFumenEditor.Kernel.Audio.NAudioImpl.Music
 
         public Task OnScheduleCall(CancellationToken cancellationToken)
         {
-            if (!cancellationToken.IsCancellationRequested)
+            if (!cancellationToken.IsCancellationRequested && IsAvaliable)
             {
-                UpdatePropsManually();
+                NotifyOfPropertyChange(() => CurrentTime);
             }
             return Task.CompletedTask;
         }

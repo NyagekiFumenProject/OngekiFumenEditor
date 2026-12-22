@@ -37,6 +37,24 @@ namespace OngekiFumenEditor.Modules.FumenVisualEditor
             return pickTGrid;
         }
 
+        /// <summary>
+        /// Converts an audio timestamp to a continuous floating-point <see cref="TGrid.TotalUnit"/>
+        /// without rounding to integer <see cref="TGrid.Grid"/> steps, eliminating discrete camera
+        /// stepping during smooth playback at low BPM or high vertical display scale.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static double? ConvertAudioTimeToTGridUnit(TimeSpan audioTime, BpmList bpmList)
+        {
+            var positionBpmList = GetAllBpmUniformPositionList(bpmList);
+
+            (var pickStartTime, var pickBpm) = positionBpmList.LastOrDefault(x => x.audioTime <= audioTime);
+            if (pickBpm is null)
+                return null;
+
+            var deltaMs = (audioTime - pickStartTime).TotalMilliseconds;
+            return pickBpm.TGrid.TotalUnit + deltaMs * pickBpm.BPM / 240000.0;
+        }
+
         #endregion
 
         #region TGrid -> AudioTime
@@ -94,7 +112,9 @@ namespace OngekiFumenEditor.Modules.FumenVisualEditor
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static double ConvertAudioTimeToY_DesignMode(TimeSpan audioTime, SoflanList soflanList, BpmList bpmList, double scale)
-            => ConvertTGridToY_DesignMode(ConvertAudioTimeToTGrid(audioTime, bpmList), soflanList, bpmList, scale);
+            => ConvertAudioTimeToTGridUnit(audioTime, bpmList) is { } unit
+                ? ConvertTGridUnitToY_DesignMode(unit, soflanList, bpmList, scale)
+                : default;
 
         #endregion
 
@@ -163,7 +183,9 @@ namespace OngekiFumenEditor.Modules.FumenVisualEditor
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static double ConvertAudioTimeToY_PreviewMode(TimeSpan audioTime, SoflanList soflanList, BpmList bpmList, double scale)
-            => ConvertTGridToY_PreviewMode(ConvertAudioTimeToTGrid(audioTime, bpmList), soflanList, bpmList, scale);
+            => ConvertAudioTimeToTGridUnit(audioTime, bpmList) is { } unit
+                ? ConvertTGridUnitToY_PreviewMode(unit, soflanList, bpmList, scale)
+                : default;
 
         #endregion
 

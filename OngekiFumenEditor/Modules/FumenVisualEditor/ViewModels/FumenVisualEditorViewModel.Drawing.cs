@@ -89,15 +89,13 @@ public partial class FumenVisualEditorViewModel : PersistedDocument, ISchedulabl
     private TaskCompletionSource renderFirstFrameTaskSource = new();
     private bool renderLoopPrepared;
 
+    internal event System.Action OnBeforeEditorRender;
+
     private VisibleRect rectInDesignMode;
     public VisibleRect RectInDesignMode
     {
         get => rectInDesignMode;
-        set
-        {
-            Set(ref rectInDesignMode, value);
-            NotifyOfPropertyChange(() => RectInDesignMode);
-        }
+        set => Set(ref rectInDesignMode, value);
     }
 
     public IEnumerable<CacheDrawXLineResult> CachedMagneticXGridLines => cachedMagneticXGridLines;
@@ -301,6 +299,10 @@ public partial class FumenVisualEditorViewModel : PersistedDocument, ISchedulabl
         if (!(ViewWidth > 0f) || !(ViewHeight > 0f))
             return;
 
+        // 帧首渲染前推进播放时间快照，确保编辑器本帧即使用当帧最新（且与波形对齐）的播放时间，
+        // 消除先渲染再更新所致的 1 帧滞后与双画布相位差。
+        OnBeforeEditorRender?.Invoke();
+
         //todo update() not should be in render loop
         using (EnterRenderDataWriteLock())
             OnEditorUpdate(ts);
@@ -377,15 +379,17 @@ public partial class FumenVisualEditorViewModel : PersistedDocument, ISchedulabl
         var frameViewportTime = IsPreviewMode ? TimeSpan.FromMilliseconds(previewScrollMs) : frameTime;
         var frameViewportTGrid = IsPreviewMode ? (ConvertAudioTimeToTGrid(frameViewportTime) ?? TGrid.Zero) : frameTGrid;
 
-        var tGrid = frameViewportTGrid;
+        var cameraTime = frameViewportTime;
         var offsetMs = EditorGlobalSetting.Default.EditorOffsetMs;
         if (offsetMs != 0)
         {
-            var actualMs = frameViewportTime + TimeSpan.FromMilliseconds(offsetMs);
-            if (actualMs < TimeSpan.Zero)
-                actualMs = TimeSpan.Zero;
-            tGrid = TGridCalculator.ConvertAudioTimeToTGrid(actualMs, Fumen.BpmList) ?? TGrid.Zero;
+            cameraTime += TimeSpan.FromMilliseconds(offsetMs);
+            if (cameraTime < TimeSpan.Zero)
+                cameraTime = TimeSpan.Zero;
         }
+
+        // 使用连续浮点 TotalUnit 计算相机 curY，消除低 BPM 或高垂直缩放下的整数 TGrid.Grid 台阶步进。
+        var cameraTGridUnit = TGridCalculator.ConvertAudioTimeToTGridUnit(cameraTime, Fumen.BpmList) ?? 0d;
 
         #region prepare drawing contexts' for every soflan groups
 
@@ -395,7 +399,7 @@ public partial class FumenVisualEditorViewModel : PersistedDocument, ISchedulabl
 
         foreach (KeyValuePair<int, SoflanList> pair in soflanMap)
         {
-            var curY = ConvertToY(tGrid.TotalUnit, pair.Value);
+            var curY = ConvertToY(cameraTGridUnit, pair.Value);
             var minY = curY - Setting.JudgeLineOffsetY;
             var maxY = minY + ViewHeight;
 
@@ -452,7 +456,7 @@ public partial class FumenVisualEditorViewModel : PersistedDocument, ISchedulabl
         var defaultDrawingTargetContext = drawingContexts[0];
 
         if (IsDesignMode)
-            RectInDesignMode = defaultDrawingTargetContext.WorldRect;
+            rectInDesignMode = defaultDrawingTargetContext.WorldRect;
 
         #endregion
 

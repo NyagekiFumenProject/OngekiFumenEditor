@@ -32,6 +32,7 @@ namespace OngekiFumenEditor.Modules.FumenVisualEditor.ViewModels
 
         private double previewScrollPositionMs;
         private double previewTailAllowanceMs;
+        private bool scrollBarNotificationPending;
 
         private double scrollViewerVerticalOffset;
         public double ScrollViewerVerticalOffset
@@ -94,12 +95,25 @@ namespace OngekiFumenEditor.Modules.FumenVisualEditor.ViewModels
 
         public void ScrollTo(TimeSpan audioTime)
         {
+            ScrollToForPlayback(audioTime, notifyScrollBar: true);
+        }
+
+        internal void ScrollToForPlayback(TGrid startTGrid, bool notifyScrollBar)
+        {
+            if (startTGrid is null)
+                return;
+            var audioTime = ConvertTGridToAudioTime(startTGrid);
+            ScrollToForPlayback(audioTime, notifyScrollBar);
+        }
+
+        internal void ScrollToForPlayback(TimeSpan audioTime, bool notifyScrollBar)
+        {
             var audioDuration = GetAudioDuration();
             var fixedAudioTime = MathUtils.Max(TimeSpan.Zero, MathUtils.Min(audioTime, audioDuration));
 
             if (IsPreviewMode)
             {
-                SetPreviewScrollPosition(Math.Min(VerticalScrollMaximum, Math.Max(0, audioTime.TotalMilliseconds)));
+                SetPreviewScrollPosition(Math.Min(VerticalScrollMaximum, Math.Max(0, audioTime.TotalMilliseconds)), notifyScrollBar);
                 return;
             }
 
@@ -109,6 +123,24 @@ namespace OngekiFumenEditor.Modules.FumenVisualEditor.ViewModels
             val = Math.Min(TotalDurationHeight, Math.Max(0, val));
 
             scrollViewerVerticalOffset = val;
+            if (notifyScrollBar)
+            {
+                scrollBarNotificationPending = false;
+                NotifyOfPropertyChange(() => ReverseScrollViewerVerticalOffset);
+                NotifyOfPropertyChange(() => ReverseVerticalScrollValue);
+            }
+            else
+            {
+                scrollBarNotificationPending = true;
+            }
+        }
+
+        internal void FlushScrollBarNotification()
+        {
+            if (!scrollBarNotificationPending)
+                return;
+
+            scrollBarNotificationPending = false;
             NotifyOfPropertyChange(() => ReverseScrollViewerVerticalOffset);
             NotifyOfPropertyChange(() => ReverseVerticalScrollValue);
         }
@@ -148,6 +180,7 @@ namespace OngekiFumenEditor.Modules.FumenVisualEditor.ViewModels
             VerticalScrollMaximum = IsDesignMode ? TotalDurationHeight : audioDurationMs + previewTailAllowanceMs;
             previewScrollPositionMs = Math.Min(VerticalScrollMaximum, Math.Max(0, previewScrollPositionMs));
 
+            scrollBarNotificationPending = false;
             NotifyOfPropertyChange(() => ReverseScrollViewerVerticalOffset);
             NotifyOfPropertyChange(() => ReverseVerticalScrollValue);
         }
@@ -174,20 +207,27 @@ namespace OngekiFumenEditor.Modules.FumenVisualEditor.ViewModels
             return max;
         }
 
-        private void SetPreviewScrollPosition(double scrollPositionMs)
+        private void SetPreviewScrollPosition(double scrollPositionMs, bool notifyScrollBar = true)
         {
             previewScrollPositionMs = Math.Min(VerticalScrollMaximum, Math.Max(0, scrollPositionMs));
 
             var fixedAudioTimeMs = Math.Min(previewScrollPositionMs, Math.Max(0, GetAudioDuration().TotalMilliseconds));
             CurrentPlayTime = TimeSpan.FromMilliseconds(fixedAudioTimeMs);
 
-            var viewportTGrid = GetViewportTGrid();
-            var val = ConvertTGridToY_PreviewMode(viewportTGrid);
+            var val = ConvertAudioTimeToY_PreviewMode(TimeSpan.FromMilliseconds(previewScrollPositionMs));
             val = Math.Min(TotalDurationHeight, Math.Max(0, val));
             scrollViewerVerticalOffset = val;
 
-            NotifyOfPropertyChange(() => ReverseScrollViewerVerticalOffset);
-            NotifyOfPropertyChange(() => ReverseVerticalScrollValue);
+            if (notifyScrollBar)
+            {
+                scrollBarNotificationPending = false;
+                NotifyOfPropertyChange(() => ReverseScrollViewerVerticalOffset);
+                NotifyOfPropertyChange(() => ReverseVerticalScrollValue);
+            }
+            else
+            {
+                scrollBarNotificationPending = true;
+            }
         }
 
         private TimeSpan GetAudioDuration()

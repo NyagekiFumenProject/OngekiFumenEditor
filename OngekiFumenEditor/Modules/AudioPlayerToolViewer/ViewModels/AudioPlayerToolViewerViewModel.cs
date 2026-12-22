@@ -3,6 +3,7 @@ using Gemini.Framework;
 using Gemini.Framework.Services;
 using OngekiFumenEditor.Kernel.Audio;
 using OngekiFumenEditor.Kernel.Graphics;
+using OngekiFumenEditor.Kernel.Graphics.ProGPU;
 using OngekiFumenEditor.Modules.AudioPlayerToolViewer.Models;
 using OngekiFumenEditor.Modules.FumenVisualEditor;
 using OngekiFumenEditor.Modules.FumenVisualEditor.Kernel;
@@ -12,6 +13,7 @@ using OngekiFumenEditor.Utils;
 using System;
 using System.ComponentModel;
 using System.ComponentModel.Composition;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -26,13 +28,19 @@ namespace OngekiFumenEditor.Modules.AudioPlayerToolViewer.ViewModels
     {
         public override PaneLocation PreferredLocation => PaneLocation.Bottom;
 
+        // 250 ms (~4 Hz) matches typical scrollbar thumb pixel travel (~4-6 px/s on 2-3 min songs)
+        // and avoids 15 Hz full-window SceneCache/RenderBundle recompiles during playback.
+        private static readonly long PlaybackUiNotifyIntervalTicks = (long)(Stopwatch.Frequency * 0.250);
         private float sliderDraggingValue = 0;
         private bool isSliderDragging = false;
+        private long lastPlaybackUiNotifyTimestamp;
+        private bool wasPlayingOnLastRenderTick;
         private readonly IEditorDocumentManager editorDocumentManager;
         private readonly CancellationTokenSource lifetimeCancellation = new();
+        private readonly PlaybackFrameClock playbackFrameClock = new();
         private int disposed;
         private bool runtimeEventsAttached;
-        private IRenderContext subscribedRenderContext;
+        private FumenVisualEditorViewModel subscribedEditor;
 
         internal bool IsDisposed => Volatile.Read(ref disposed) != 0;
         internal CancellationToken LifetimeCancellation => lifetimeCancellation.Token;
@@ -237,31 +245,70 @@ namespace OngekiFumenEditor.Modules.AudioPlayerToolViewer.ViewModels
             if (IsDisposed || !runtimeEventsAttached)
                 return;
 
-            var context = editor?.RenderContext;
-            if (context is null)
+            var currentEditor = editor;
+            if (currentEditor is null)
                 return;
 
-            subscribedRenderContext = context;
-            context.OnRender += OnEditorRenderTick;
+            subscribedEditor = currentEditor;
+            currentEditor.OnBeforeEditorRender += OnEditorPreRenderTick;
         }
 
         private void DetachEditorRenderContext()
         {
-            if (subscribedRenderContext is not { } context)
+            playbackFrameClock.Reset();
+            if (wasPlayingOnLastRenderTick)
+            {
+                wasPlayingOnLastRenderTick = false;
+                FlushPlaybackUiBindings();
+            }
+
+            if (subscribedEditor is not { } previousEditor)
                 return;
 
-            context.OnRender -= OnEditorRenderTick;
-            subscribedRenderContext = null;
+            previousEditor.OnBeforeEditorRender -= OnEditorPreRenderTick;
+            subscribedEditor = null;
         }
 
-        private void OnEditorRenderTick(IRenderContext context, TimeSpan ts)
+        private TimeSpan SampleCurrentPlaybackTime()
+        {
+            var player = AudioPlayer;
+            if (player is null)
+                return TimeSpan.Zero;
+
+            var hasHostFrame =
+                ProGPURenderControl.TryGetHostFrameSyncState(editor?.RenderContext, out var isVSyncActive, out var hostFrameCount) ||
+                ProGPURenderControl.TryGetHostFrameSyncState(RenderContext, out isVSyncActive, out hostFrameCount);
+
+            return playbackFrameClock.SampleForHostFrame(
+                player,
+                MusicSpeed,
+                isVSyncActive,
+                hasHostFrame,
+                hostFrameCount);
+        }
+
+        private void OnEditorPreRenderTick()
         {
             if (IsDisposed || !runtimeEventsAttached)
                 return;
             if (AudioPlayer is null || !AudioPlayer.IsPlaying)
+            {
+                if (wasPlayingOnLastRenderTick)
+                {
+                    wasPlayingOnLastRenderTick = false;
+                    playbackFrameClock.Reset();
+                    FlushPlaybackUiBindings();
+                }
                 return;
+            }
 
-            Process(AudioPlayer.CurrentTime);
+            var now = Stopwatch.GetTimestamp();
+            var notifyUi = !wasPlayingOnLastRenderTick || (now - lastPlaybackUiNotifyTimestamp) >= PlaybackUiNotifyIntervalTicks;
+            wasPlayingOnLastRenderTick = true;
+            if (notifyUi)
+                lastPlaybackUiNotifyTimestamp = now;
+
+            ProcessPlaybackFrame(SampleCurrentPlaybackTime(), notifyUi);
         }
 
         private void SuspendRuntime()
@@ -319,21 +366,38 @@ namespace OngekiFumenEditor.Modules.AudioPlayerToolViewer.ViewModels
 
         private void Process(TimeSpan time)
         {
+            ProcessPlaybackFrame(time, notifyUi: true);
+        }
+
+        private void ProcessPlaybackFrame(TimeSpan time, bool notifyUi)
+        {
             if (Editor is null)
                 return;
+            if (notifyUi)
+                NotifyOfPropertyChange(() => SliderValue);
+            Editor.ScrollToForPlayback(time, notifyUi);
+        }
+
+        private void FlushPlaybackUiBindings()
+        {
             NotifyOfPropertyChange(() => SliderValue);
-            var tGrid = Editor.ConvertAudioTimeToTGrid(time);
-            Editor.ScrollTo(tGrid);
+            Editor?.FlushScrollBarNotification();
         }
 
         public void OnStopButtonClicked()
         {
+            wasPlayingOnLastRenderTick = false;
+            playbackFrameClock.Reset();
             FumenSoundPlayer?.Stop();
             AudioPlayer?.Stop();
             if (EditorGlobalSetting.Default.ReturnStartTimeAfterPause)
             {
                 //recovery editor current time
                 Process(playStartTime);
+            }
+            else
+            {
+                FlushPlaybackUiBindings();
             }
         }
 
@@ -382,6 +446,7 @@ namespace OngekiFumenEditor.Modules.AudioPlayerToolViewer.ViewModels
                 var tgrid = editor.GetCurrentTGrid();
                 var seekTo = editor.ConvertTGridToAudioTime(tgrid);
                 Log.LogDebug($"seek to {tgrid}({seekTo})");
+                playbackFrameClock.Reset();
                 player.Seek(seekTo, false);
                 FumenSoundPlayer.Seek(seekTo, false);
                 playStartTime = seekTo;
