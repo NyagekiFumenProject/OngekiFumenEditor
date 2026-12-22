@@ -29,10 +29,16 @@ namespace OngekiFumenEditor.Utils.Logs.DefaultImpls
             {
                 var logDir = AppDirectoryHelper.ResolveRelative(LogSetting.Default.LogFileDirPath);
                 Directory.CreateDirectory(logDir);
+                string resolvedFilePath;
                 do
                 {
-                    filePath = Path.GetFullPath(Path.Combine(logDir, FileHelper.FilterFileName(DateTime.Now.ToString() + ".log")));
-                } while (File.Exists(filePath));
+                    resolvedFilePath = Path.GetFullPath(Path.Combine(logDir, FileHelper.FilterFileName(DateTime.Now.ToString() + ".log")));
+                } while (File.Exists(resolvedFilePath));
+
+                lock (writeLock)
+                {
+                    filePath = resolvedFilePath;
+                }
 
                 WriteLog("----------BEGIN FILE LOG OUTPUT----------\n");
             }
@@ -51,7 +57,7 @@ namespace OngekiFumenEditor.Utils.Logs.DefaultImpls
 
                 lock (writeLock)
                 {
-                    if (!isWriting && contents.Count == 0)
+                    if (filePath is null || (!isWriting && contents.Count == 0))
                         return;
 
                     if (!isWriting)
@@ -91,6 +97,12 @@ namespace OngekiFumenEditor.Utils.Logs.DefaultImpls
             {
                 contents.Enqueue(content);
 
+                // Init() 尚未完成时先缓存早期启动日志（例如 App.ctor 中的配置注入日志），
+                // 等 Init() 建立日志文件路径后再一次性按序落盘，避免后台线程抛出
+                // "File log output is not initialized." 触发 UnobservedTaskException 崩溃转储。
+                if (filePath is null)
+                    return Task.CompletedTask;
+
                 if (!isWriting)
                 {
                     isWriting = true;
@@ -103,6 +115,10 @@ namespace OngekiFumenEditor.Utils.Logs.DefaultImpls
 
             if (startWriter)
                 StartWriter();
+
+            // 标记未显式 await 的日志任务异常已被观察，避免短暂磁盘 I/O 失败在 GC 时触发进程崩溃；
+            // 显式 await 返回任务的调用方仍可正常观测异常。
+            _ = completion.Task.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
 
             // Every caller receives the completion for the active batch. In particular,
             // awaiting a log written during shutdown now waits for earlier queued records too.

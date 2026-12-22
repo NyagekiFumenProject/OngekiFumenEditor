@@ -773,3 +773,12 @@ git show -s --format='%h %ad %s%n%p' --date=iso <mergeCommit>      # 同步 merg
   - `tests/progpu-perf-optimization-check --verify` **105/105** 通过（新增 T6/T7）：`ShowDialog()` 跨线程 `Dispatcher` 唤醒 `50 hops / 2.0 ms`（**`0.04 ms/hop`** vs 旧 `~15 ms/hop`，提速 **~375×**），空闲 325 ms 仅 41 轮（无忙等）；模态框内真实 `music0247.acb` 冷启动解码 `1,261.4 ms`、热解码 4 路并发去重 **`340.7 ms`**（vs 旧 `19,361 ms`，提速 **~57×**），缓存命中 `0.41 ms`，0 字节损坏缓存自愈、`.tmp` 零残留与中途取消均通过。
   - 既有回归与性能零倒退：`verify-librewpf-progpu` **85/85**、`profile-twitch`（8 s 真实播放：60.25 FPS、`SceneHit 93.2%`、`dEd` 跳变 0 / 停顿 0、`CV 0.21%`）、`profile-menu`（后台预热完成、`PlainMenu1 DoRen 71.1 ms`）、`grid-placement` 262/262、`soflan-group-tree` 290/290、`hit-ranges`、`bullet-placement --rendering-only`、Release/Debug 构建均 0 error 通过。
 - Avalonia：本次仅修改 `Dependences/LibreWPF` 与 WPF 树，`Avalonia/` 业务代码未改动，不改变现有同步点 `8b2940785`。
+
+## 2026-12-22：CI 独立产物实测修复 — `FileLogOutput` 初始化前写日志引发 `UnobservedTaskException` 转储与 CLI 异常弹窗阻塞（WPF）
+
+- 根因：下载并解压 `Build Program(LibreWPF)` SingleFile 产物至干净临时目录测试时发现：`App.ctor` 内的 `ApplicationSettingsBaseInjector` 与 `OverlayJsonSettingsProvider` 会在 `FileLogOutput.Init()` 之前调用 `FileLogOutput.WriteLog`；`FileLogOutput.WriteLog` 立即在后台线程启动 `WritePendingContents`，抛出 `InvalidOperationException("File log output is not initialized.")` 并留作未观察异常，在 GC 终结时触发 `TaskScheduler.UnobservedTaskException` 写入崩溃 minidump，且 `FinishExceptionHandlingAsync` 在非 GUI 模式下试图通过 `Dispatcher.Invoke` 弹出 `ExceptionTermWindow.ShowDialog()` 导致 `OngekiFumenEditor.CommandLine.exe --help` 挂死。
+- 修复：
+  - [FileLogOutput.cs](file:///f:/OngekiFumenEditor/OngekiFumenEditor/Utils/Logs/DefaultImpls/FileLogOutput.cs)：`filePath is null` 时 `WriteLog` 仅入队缓存并返回 `Task.CompletedTask`，`WaitForWriteDone` 提前返回；`Init()` 加锁发布 `filePath` 后统一冲刷早期日志；为 fire-and-forget 批次任务标记异常已观察（显式 `await` 调用方仍可观测异常）。
+  - [AppBootstrapper.cs](file:///f:/OngekiFumenEditor/OngekiFumenEditor/AppBootstrapper.cs)：`FinishExceptionHandlingAsync` 在 `!IsGUIMode` 时输出到 `Console.Error` 而不弹出 GUI 崩溃窗。
+- 验证：本地发布 SingleFile 实测 `OngekiFumenEditor.CommandLine.exe --help` 正常输出完整帮助并零转储退出（`Dumps=0`），`OngekiFumenEditor.exe` 静默启动就绪零异常零转储；并将验证 `Build Program(LibreWPF)` CI 产物端到端通过。
+- Avalonia：本次仅修改 WPF 树，`Avalonia/` 业务代码未改动，不改变现有同步点 `8b2940785`。

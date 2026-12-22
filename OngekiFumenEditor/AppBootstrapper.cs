@@ -625,7 +625,11 @@ public class AppBootstrapper : Gemini.AppBootstrapper
 
                 var apartmentState = Thread.CurrentThread.GetApartmentState();
                 await FileLogOutput.WriteLog($"current apartmentState: {apartmentState}\n");
-                if (apartmentState == ApartmentState.STA)
+                if (!IsGUIMode)
+                {
+                    await Console.Error.WriteLineAsync(exceptionDetails);
+                }
+                else if (apartmentState == ApartmentState.STA)
                 {
                     var exceptionWindow = new ExceptionTermWindow(innerMessage, resuceFolders, logFile, dumpFile);
                     exceptionWindow.ShowDialog();
