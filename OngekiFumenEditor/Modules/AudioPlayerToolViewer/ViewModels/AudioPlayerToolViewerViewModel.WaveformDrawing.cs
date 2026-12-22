@@ -386,10 +386,8 @@ namespace OngekiFumenEditor.Modules.AudioPlayerToolViewer.ViewModels
             usingPeakData = null;
             rhythmCurve = null;
             InvalidateWaveformBlocks();
-
-            var inFlight = blockRenderOffscreenContext;
-            blockRenderOffscreenContext = null;
-            inFlight?.Dispose();
+            FlushPendingBlockDisposal();
+            ReleaseBlockOffscreenContext(waitSynchronously: false);
 
             DetachWaveformSettingsEvents();
         }
@@ -430,8 +428,11 @@ namespace OngekiFumenEditor.Modules.AudioPlayerToolViewer.ViewModels
 
             try
             {
-                UpdateDrawingContext();
                 FlushPendingBlockDisposal();
+                if (!float.IsFinite(viewWidth) || !float.IsFinite(viewHeight) || !(viewWidth > 0f) || !(viewHeight > 0f))
+                    return;
+
+                UpdateDrawingContext();
 
                 using var builder = renderImpl.CreateDrawCommandListBuilder();
                 builder.SetCleanColor(WaveformViewCleanColor);
@@ -502,7 +503,7 @@ namespace OngekiFumenEditor.Modules.AudioPlayerToolViewer.ViewModels
             CurrentDrawingTargetContext.RenderScaleY = renderScaleY;
 
             if (AudioPlayer?.IsPlaying ?? false)
-                CurrentTime = AudioPlayer.CurrentTime;
+                CurrentTime = SampleCurrentPlaybackTime();
             else
             {
                 var tGrid = Editor?.GetCurrentTGrid();

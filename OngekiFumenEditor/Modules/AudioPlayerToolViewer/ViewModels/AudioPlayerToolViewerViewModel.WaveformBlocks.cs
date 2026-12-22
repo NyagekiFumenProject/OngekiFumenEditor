@@ -94,7 +94,8 @@ namespace OngekiFumenEditor.Modules.AudioPlayerToolViewer.ViewModels
         private void DisposeWaveformBlocks()
         {
             waveformRenderActive = false;
-            waveformBlocksDisposed = true;
+            lock (waveformBlocksLock)
+                waveformBlocksDisposed = true;
 
             DisposeWaveformRenderLoop();
 
@@ -143,16 +144,17 @@ namespace OngekiFumenEditor.Modules.AudioPlayerToolViewer.ViewModels
         /// <summary>把全部缓存图块标记为作废（缩放、尺寸、音频、峰值数据等变化时调用）。</summary>
         private void InvalidateWaveformBlocks()
         {
+            int generation;
             lock (waveformBlocksLock)
             {
                 foreach (var image in waveformBlocks.Values)
                     pendingBlockDisposal.Add(image);
                 waveformBlocks.Clear();
+                blockRenderInFlight = false;
+                generation = ++waveformBlockGeneration;
             }
 
-            blockRenderInFlight = false;
-            waveformBlockGeneration++;
-            Log.LogDebug($"[Waveform] blocks invalidated, generation={waveformBlockGeneration}");
+            Log.LogDebug($"[Waveform] blocks invalidated, generation={generation}");
         }
 
         /// <summary>
@@ -247,21 +249,29 @@ namespace OngekiFumenEditor.Modules.AudioPlayerToolViewer.ViewModels
 
             for (var renders = 0; renders < MaxBlockRendersPerFrame; renders++)
             {
-                if (blockRenderInFlight)
-                    return;
+                int index;
+                int opId;
+                int generation;
+                lock (waveformBlocksLock)
+                {
+                    if (waveformBlocksDisposed || blockRenderInFlight)
+                        return;
 
-                var index = FindNearestMissingWaveformBlock(iFrom, iTo);
-                if (index < 0)
-                    return;
+                    index = FindNearestMissingWaveformBlockLocked(iFrom, iTo);
+                    if (index < 0)
+                        return;
 
-                blockRenderInFlight = true;
-                var opId = ++activeBlockRenderId;
-                _ = RenderWaveformBlockAsync(opId, index, spanMs, peakData);
+                    blockRenderInFlight = true;
+                    opId = ++activeBlockRenderId;
+                    generation = waveformBlockGeneration;
+                }
+
+                _ = RenderWaveformBlockAsync(opId, generation, index, spanMs, peakData);
             }
         }
 
-        /// <summary>在可见范围±预取半径内找距当前视图最近的缺失图块，没有则返回 -1。</summary>
-        private int FindNearestMissingWaveformBlock(int iFrom, int iTo)
+        /// <summary>在可见范围±预取半径内找距当前视图最近的缺失图块（需持有 <see cref="waveformBlocksLock"/>），没有则返回 -1。</summary>
+        private int FindNearestMissingWaveformBlockLocked(int iFrom, int iTo)
         {
             var rangeFrom = Math.Max(0, iFrom - BlockPrefetchRadius);
             var rangeTo = iTo + BlockPrefetchRadius;
@@ -269,19 +279,16 @@ namespace OngekiFumenEditor.Modules.AudioPlayerToolViewer.ViewModels
             var bestIndex = -1;
             var bestDistance = int.MaxValue;
 
-            lock (waveformBlocksLock)
+            for (var i = rangeFrom; i <= rangeTo; i++)
             {
-                for (var i = rangeFrom; i <= rangeTo; i++)
-                {
-                    if (waveformBlocks.ContainsKey(i))
-                        continue;
+                if (waveformBlocks.ContainsKey(i))
+                    continue;
 
-                    var distance = i < iFrom ? iFrom - i : i > iTo ? i - iTo : 0;
-                    if (distance < bestDistance)
-                    {
-                        bestDistance = distance;
-                        bestIndex = i;
-                    }
+                var distance = i < iFrom ? iFrom - i : i > iTo ? i - iTo : 0;
+                if (distance < bestDistance)
+                {
+                    bestDistance = distance;
+                    bestIndex = i;
                 }
             }
 
@@ -289,10 +296,8 @@ namespace OngekiFumenEditor.Modules.AudioPlayerToolViewer.ViewModels
         }
 
         /// <summary>离屏烘一块波形图块；失败只记日志、不写缓存，视图继续走整帧回退路径。</summary>
-        private async Task RenderWaveformBlockAsync(int opId, int index, float spanMs, PeakPointCollection peakData)
+        private async Task RenderWaveformBlockAsync(int opId, int generation, int index, float spanMs, PeakPointCollection peakData)
         {
-            var generation = waveformBlockGeneration;
-
             try
             {
                 var startMs = index * spanMs;
@@ -322,21 +327,51 @@ namespace OngekiFumenEditor.Modules.AudioPlayerToolViewer.ViewModels
                 builder.PopModelMatrix();
 
                 var list = builder.GetDrawCommandList();
-                var image = await offscreen.RenderToImageAsync(list, autoDispose: true);
-
-                if (generation != waveformBlockGeneration || waveformBlocksDisposed)
+                var ownsDrawCommandList = true;
+                Task<IImage> renderTask;
+                try
                 {
-                    // 代数已变，结果作废；已释放时立即丢弃，否则交给下一帧统一释放。
+                    renderTask = offscreen.RenderToImageAsync(list, autoDispose: true);
+                    ownsDrawCommandList = false;
+                }
+                catch
+                {
+                    if (ownsDrawCommandList)
+                        list.Dispose();
+                    throw;
+                }
+
+                var image = await renderTask;
+
+                IImage disposeImmediately = null;
+                var inserted = false;
+                lock (waveformBlocksLock)
+                {
                     if (waveformBlocksDisposed)
-                        image.Dispose();
+                    {
+                        disposeImmediately = image;
+                    }
+                    else if (generation != waveformBlockGeneration)
+                    {
+                        pendingBlockDisposal.Add(image);
+                    }
                     else
-                        lock (waveformBlocksLock)
-                            pendingBlockDisposal.Add(image);
+                    {
+                        if (waveformBlocks.TryGetValue(index, out var previous) && !ReferenceEquals(previous, image))
+                            pendingBlockDisposal.Add(previous);
+                        waveformBlocks[index] = image;
+                        inserted = true;
+                    }
+                }
+
+                if (disposeImmediately is not null)
+                {
+                    disposeImmediately.Dispose();
                     return;
                 }
 
-                lock (waveformBlocksLock)
-                    waveformBlocks[index] = image;
+                if (!inserted)
+                    return;
 
                 TrimWaveformBlocks();
                 Log.LogDebug($"[Waveform] block #{index} baked ({deviceWidth}x{deviceHeight}) generation={generation}");
@@ -348,8 +383,11 @@ namespace OngekiFumenEditor.Modules.AudioPlayerToolViewer.ViewModels
             }
             finally
             {
-                if (activeBlockRenderId == opId)
-                    blockRenderInFlight = false;
+                lock (waveformBlocksLock)
+                {
+                    if (activeBlockRenderId == opId)
+                        blockRenderInFlight = false;
+                }
             }
         }
 
