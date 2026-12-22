@@ -170,7 +170,7 @@ namespace OngekiFumenEditor.Utils
 
         public static async Task<EditorProjectDataModel> TryCreateEditorProjectDataModel(string ogkrFilePath, EditorLoadingSession session)
         {
-            (var audioFile, var audioDuration) = await GetAudioFilePath(ogkrFilePath);
+            var audioFile = await ResolveAudioFilePath(ogkrFilePath, session.CancellationToken);
             session.CancellationToken.ThrowIfCancellationRequested();
 
             if (!File.Exists(audioFile))
@@ -180,13 +180,17 @@ namespace OngekiFumenEditor.Utils
                 session.CancellationToken.ThrowIfCancellationRequested();
                 if (!File.Exists(audioFile))
                     return null;
-                audioDuration = await IoC.Get<IAudioManager>().GetAudioDurationAsync(audioFile, session.CancellationToken);
             }
 
             session.ReportStep(EditorLoadingStep.Parsing);
             session.CancellationToken.ThrowIfCancellationRequested();
-            using var fs = File.OpenRead(ogkrFilePath);
-            var fumen = await IoC.Get<IFumenParserManager>().GetDeserializer(ogkrFilePath).DeserializeAsync(fs, session.CancellationToken);
+            var cancellationToken = session.CancellationToken;
+            var fumenTask = DeserializeOgkrFileAsync(ogkrFilePath, cancellationToken);
+            var durationTask = IoC.Get<IAudioManager>().GetAudioDurationAsync(audioFile, cancellationToken);
+            await Task.WhenAll(fumenTask, durationTask);
+
+            var fumen = await fumenTask;
+            var audioDuration = await durationTask;
             Log.LogInfo($"Fumen file loaded: {ogkrFilePath}");
 
             var newProj = new EditorProjectDataModel();
@@ -196,6 +200,12 @@ namespace OngekiFumenEditor.Utils
             newProj.AudioDuration = audioDuration;
 
             return newProj;
+        }
+
+        private static async Task<OngekiFumenEditor.Base.OngekiFumen> DeserializeOgkrFileAsync(string ogkrFilePath, CancellationToken cancellationToken)
+        {
+            using var fs = File.OpenRead(ogkrFilePath);
+            return await IoC.Get<IFumenParserManager>().GetDeserializer(ogkrFilePath).DeserializeAsync(fs, cancellationToken);
         }
 
         public static async Task<string> TryFormatOpenFileName(string ogkrFilePath)
@@ -218,7 +228,7 @@ namespace OngekiFumenEditor.Utils
             return $"[{Resources.FastOpen}] " + result;
         }
 
-        private static async Task<(string, TimeSpan)> GetAudioFilePath(string ogkrFilePath)
+        private static async Task<string> ResolveAudioFilePath(string ogkrFilePath, CancellationToken cancellationToken)
         {
             var ogkrFileDir = Path.GetDirectoryName(ogkrFilePath);
             var musicXmlFilePath = Path.Combine(ogkrFileDir, "Music.xml");
@@ -228,7 +238,7 @@ namespace OngekiFumenEditor.Utils
             {
                 //从Music.xml读取musicId
                 await using var musicXmlStream = File.OpenRead(musicXmlFilePath);
-                var musicXml = await XDocument.LoadAsync(musicXmlStream, LoadOptions.None, default);
+                var musicXml = await XDocument.LoadAsync(musicXmlStream, LoadOptions.None, cancellationToken);
                 var element = musicXml.XPathSelectElement(@"//MusicSourceName[1]/id[1]");
                 if (element != null)
                 {
@@ -275,10 +285,7 @@ namespace OngekiFumenEditor.Utils
                 audioFile = Directory.GetFiles(musicSourceFolder, $"music{musicIdStr}.*").Where(x => audioExts.Any(t => x.EndsWith(t))).FirstOrDefault();
             }
 
-            if (!File.Exists(audioFile))
-                return default;
-
-            return (audioFile, await IoC.Get<IAudioManager>().GetAudioDurationAsync(audioFile));
+            return File.Exists(audioFile) ? audioFile : default;
         }
     }
 }

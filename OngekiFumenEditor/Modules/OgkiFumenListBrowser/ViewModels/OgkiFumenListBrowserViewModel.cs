@@ -1,6 +1,7 @@
 using Caliburn.Micro;
 using Gemini.Framework;
 using Gemini.Framework.Services;
+using OngekiFumenEditor.Base;
 using OngekiFumenEditor.Kernel.Audio;
 using OngekiFumenEditor.Kernel.RecentFiles;
 using OngekiFumenEditor.Modules.FumenVisualEditor;
@@ -17,6 +18,7 @@ using System.ComponentModel.Composition;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Xml.Linq;
@@ -292,26 +294,31 @@ namespace OngekiFumenEditor.Modules.OgkiFumenListBrowser.ViewModels
 
         public async void LoadFumen(OngekiFumenDiff diff)
         {
+            if (IsBusy || diff is null)
+                return;
+
             IsBusy = true;
             var docName = $"[{Resources.FastOpen}] {diff.RefSet.Title}";
             using var session = await EditorLoadingSession.BeginAsync(EditorLoadingStep.Preparing, docName);
             try
             {
-                session.ReportStep(EditorLoadingStep.Parsing);
-                using var fs = File.OpenRead(diff.FilePath);
-                var fumen = await IoC.Get<IFumenParserManager>().GetDeserializer(diff.FilePath).DeserializeAsync(fs, session.CancellationToken);
-
-                var newProj = new EditorProjectDataModel();
-                newProj.FumenFilePath = diff.FilePath;
-                newProj.Fumen = fumen;
-                newProj.AudioFilePath = diff.RefSet.AudioFilePath;
-
                 if (string.IsNullOrWhiteSpace(diff.RefSet.AudioFilePath))
                 {
                     MessageBox.Show(Resources.CantOpenByAudioFileNotFound.Format(diff.RefSet.Title));
                     return;
                 }
-                newProj.AudioDuration = await IoC.Get<IAudioManager>().GetAudioDurationAsync(diff.RefSet.AudioFilePath, session.CancellationToken);
+
+                session.ReportStep(EditorLoadingStep.Parsing);
+                var cancellationToken = session.CancellationToken;
+                var fumenTask = DeserializeFumenFileAsync(diff.FilePath, cancellationToken);
+                var durationTask = IoC.Get<IAudioManager>().GetAudioDurationAsync(diff.RefSet.AudioFilePath, cancellationToken);
+                await Task.WhenAll(fumenTask, durationTask);
+
+                var newProj = new EditorProjectDataModel();
+                newProj.FumenFilePath = diff.FilePath;
+                newProj.Fumen = await fumenTask;
+                newProj.AudioFilePath = diff.RefSet.AudioFilePath;
+                newProj.AudioDuration = await durationTask;
 
                 var fumenProvider = IoC.Get<IFumenVisualEditorProvider>();
                 var editor = IoC.Get<IFumenVisualEditorProvider>().Create();
@@ -345,6 +352,12 @@ namespace OngekiFumenEditor.Modules.OgkiFumenListBrowser.ViewModels
             {
                 IsBusy = false;
             }
+        }
+
+        private static async Task<OngekiFumen> DeserializeFumenFileAsync(string fumenFilePath, CancellationToken cancellationToken)
+        {
+            using var fs = File.OpenRead(fumenFilePath);
+            return await IoC.Get<IFumenParserManager>().GetDeserializer(fumenFilePath).DeserializeAsync(fs, cancellationToken);
         }
 
         public async Task<IEnumerable<OngekiFumenSet>> SearchFumenSet(string searchFolder)

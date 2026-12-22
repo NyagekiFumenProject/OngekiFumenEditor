@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using VGAudio.Formats;
 
@@ -42,35 +43,44 @@ namespace OngekiFumenEditor.Kernel.Audio.NAudioImpl.Utils
 
             return newBuf;
         }
-        public static byte[] ToArray(this IWaveProvider waveProvider)
+        public static byte[] ToArray(this IWaveProvider waveProvider, CancellationToken cancellationToken = default)
         {
             var buffer = ArrayPool<byte>.Shared.Rent(1024_000);
             var list = new List<(byte[], int)>();
-
-            while (true)
+            try
             {
-                var read = waveProvider.Read(buffer, 0, buffer.Length);
-                if (read == 0)
-                    break;
+                while (true)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var read = waveProvider.Read(buffer, 0, buffer.Length);
+                    if (read == 0)
+                        break;
 
-                var b = ArrayPool<byte>.Shared.Rent(read);
-                buffer.AsSpan()[..read].CopyTo(b);
-                list.Add((b, read));
+                    var b = ArrayPool<byte>.Shared.Rent(read);
+                    buffer.AsSpan()[..read].CopyTo(b);
+                    list.Add((b, read));
+                }
+
+                var totalLength = 0;
+                for (var i = 0; i < list.Count; i++)
+                    totalLength += list[i].Item2;
+                var newBuf = new byte[totalLength];
+
+                var r = 0;
+                foreach ((var b, var read) in list)
+                {
+                    b.AsSpan()[..read].CopyTo(newBuf.AsSpan().Slice(r, read));
+                    r += read;
+                }
+
+                return newBuf;
             }
-
-            var totalLength = list.Select(x => x.Item2).Sum();
-            var newBuf = new byte[totalLength];
-
-            var r = 0;
-            foreach ((var b, var read) in list)
+            finally
             {
-                b.AsSpan()[..read].CopyTo(newBuf.AsSpan().Slice(r, read));
-                r += read;
-                ArrayPool<byte>.Shared.Return(b);
+                foreach ((var b, _) in list)
+                    ArrayPool<byte>.Shared.Return(b);
+                ArrayPool<byte>.Shared.Return(buffer);
             }
-            ArrayPool<byte>.Shared.Return(buffer);
-
-            return newBuf;
         }
 
         public static async Task CopyToAsync(this IWaveProvider waveProvider, Stream stream)

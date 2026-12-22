@@ -278,7 +278,7 @@ namespace OngekiFumenEditor.Kernel.Audio.NAudioImpl
 
             if (filePath.EndsWith(".acb", StringComparison.OrdinalIgnoreCase))
             {
-                filePath = await AcbConverter.ConvertAcbFileToWavFile(filePath);
+                filePath = await AcbConverter.ConvertAcbFileToWavFile(filePath, cancellationToken);
                 if (filePath is null)
                     return null;
             }
@@ -338,7 +338,7 @@ namespace OngekiFumenEditor.Kernel.Audio.NAudioImpl
                 if (filePath.EndsWith(".acb", StringComparison.OrdinalIgnoreCase))
                 {
                     // acb 先转 wav（结果有落盘缓存），再读 wav 头
-                    filePath = await AcbConverter.ConvertAcbFileToWavFile(filePath);
+                    filePath = await AcbConverter.ConvertAcbFileToWavFile(filePath, cancellationToken);
                     if (string.IsNullOrEmpty(filePath))
                         return null;
                 }

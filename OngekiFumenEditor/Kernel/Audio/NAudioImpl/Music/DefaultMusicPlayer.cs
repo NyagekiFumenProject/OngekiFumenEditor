@@ -118,13 +118,18 @@ namespace OngekiFumenEditor.Kernel.Audio.NAudioImpl.Music
             try
             {
                 Log.LogInfo($"Load audio file: {audio_file}");
-                using var processedProvider = await AudioCompatibilizer.OpenSampleProvider(audio_file, targetSampleRate, cancellationToken);
-                duration = processedProvider.Duration;
+                var (loadedSamples, waveFormat, loadedDuration) = await Task.Run(async () =>
+                {
+                    using var processedProvider = await AudioCompatibilizer.OpenSampleProvider(audio_file, targetSampleRate, cancellationToken).ConfigureAwait(false);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var data = processedProvider.ToWaveProvider().ToArray(cancellationToken);
+                    return (data, processedProvider.WaveFormat, processedProvider.Duration);
+                }, cancellationToken);
+                duration = loadedDuration;
 
                 cancellationToken.ThrowIfCancellationRequested();
 
-                var loadedSamples = processedProvider.ToWaveProvider().ToArray();
-                var loadedReader = new BufferWaveStream(loadedSamples, processedProvider.WaveFormat);
+                var loadedReader = new BufferWaveStream(loadedSamples, waveFormat);
                 loadedReader.Seek(0, SeekOrigin.Begin);
                 var loadedFinishProvider = new FinishedListenerProvider(loadedReader);
                 loadedFinishProvider.StartListen();

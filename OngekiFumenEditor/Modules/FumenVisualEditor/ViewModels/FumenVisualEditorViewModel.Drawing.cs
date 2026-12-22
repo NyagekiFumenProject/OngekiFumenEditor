@@ -85,8 +85,8 @@ public partial class FumenVisualEditorViewModel : PersistedDocument, ISchedulabl
     private IEnumerable<IFumenEditorDrawingTarget> drawingTargets = [];
     public IEnumerable<IFumenEditorDrawingTarget> CurrentDrawingTargets => drawingTargets;
 
-    private TaskCompletionSource renderInitializationTaskSource = new();
-    private TaskCompletionSource renderFirstFrameTaskSource = new();
+    private TaskCompletionSource renderInitializationTaskSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private TaskCompletionSource renderFirstFrameTaskSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool renderLoopPrepared;
 
     internal event System.Action OnBeforeEditorRender;
@@ -291,24 +291,32 @@ public partial class FumenVisualEditorViewModel : PersistedDocument, ISchedulabl
         if (!renderLoopPrepared)
             return;
 
-        // 第一帧已进入渲染循环，编辑器加载流程据此判定「已就绪」。
-        renderFirstFrameTaskSource.TrySetResult();
-
         // 窗口最小化或加载对话框模态期间，渲染控件可能尚未获得正尺寸；
         // 此时没有可绘制内容，直接跳过，等布局恢复并触发 SizeChanged 后再正常渲染。
         if (!(ViewWidth > 0f) || !(ViewHeight > 0f))
+        {
+            renderFirstFrameTaskSource.TrySetResult();
             return;
+        }
 
-        // 帧首渲染前推进播放时间快照，确保编辑器本帧即使用当帧最新（且与波形对齐）的播放时间，
-        // 消除先渲染再更新所致的 1 帧滞后与双画布相位差。
-        OnBeforeEditorRender?.Invoke();
+        try
+        {
+            // 帧首渲染前推进播放时间快照，确保编辑器本帧即使用当帧最新（且与波形对齐）的播放时间，
+            // 消除先渲染再更新所致的 1 帧滞后与双画布相位差。
+            OnBeforeEditorRender?.Invoke();
 
-        //todo update() not should be in render loop
-        using (EnterRenderDataWriteLock())
-            OnEditorUpdate(ts);
+            //todo update() not should be in render loop
+            using (EnterRenderDataWriteLock())
+                OnEditorUpdate(ts);
 
-        using (EnterRenderDataReadLock())
-            OnEditorRender(context, ts);
+            using (EnterRenderDataReadLock())
+                OnEditorRender(context, ts);
+        }
+        finally
+        {
+            // 在首帧实际完成渲染后异步通知加载流程就绪，避免同步续体在渲染中途抢占进入 CollectingMemory。
+            renderFirstFrameTaskSource.TrySetResult();
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
