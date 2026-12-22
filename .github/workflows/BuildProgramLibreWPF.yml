@@ -26,10 +26,6 @@ env:
 jobs:
   build:
     runs-on: windows-latest
-    outputs:
-      version: ${{ steps.editor-version.outputs.version }}
-      artifact-name: ${{ steps.artifact.outputs.artifactName }}
-      zip-file: ${{ steps.package.outputs.name }}
     steps:
     - name: Get current time
       uses: josStorer/get-current-time@v2
@@ -141,74 +137,9 @@ jobs:
         Compress-Archive -Path "C:\ogkrEditorBuild\*" -DestinationPath $zipPath -CompressionLevel Optimal -Force
         "path=$zipPath" >> $env:GITHUB_OUTPUT
         "name=$zipName" >> $env:GITHUB_OUTPUT
-    - name: Stage editor zip for downstream jobs
-      uses: actions/upload-artifact@v4
-      with:
-        name: editor-zip
-        path: ${{ steps.package.outputs.path }}
-        retention-days: 1
-
-  publish-artifact:
-    name: Upload editor artifact
-    needs: build
-    runs-on: windows-latest
-    steps:
-    - name: Download staged editor zip
-      uses: actions/download-artifact@v4
-      with:
-        name: editor-zip
-        path: ${{ runner.temp }}\editor-zip
     - name: Upload editor artifact
       uses: actions/upload-artifact@v4
       with:
-        name: ${{ needs.build.outputs.artifact-name }}
-        path: ${{ runner.temp }}\editor-zip\${{ needs.build.outputs.zip-file }}
+        name: ${{ steps.artifact.outputs.artifactName }}
+        path: ${{ steps.package.outputs.path }}
         retention-days: 1
-
-  push-editor-zip:
-    name: Push editor zip to fumen server
-    needs: build
-    # job-level `if` cannot read the `env` context, so mirror env.Configuration from the input.
-    if: github.repository == 'NyagekiFumenProject/OngekiFumenEditor' && (github.event.inputs.BuildConfiguration || 'Release') == 'Release'
-    runs-on: windows-latest
-    continue-on-error: true
-    steps:
-    - name: Download staged editor zip
-      uses: actions/download-artifact@v4
-      with:
-        name: editor-zip
-        path: ${{ runner.temp }}\editor-zip
-    - name: Push editor zip to fumen server
-      shell: pwsh
-      env:
-        FUMEN_SERVER_ADMIN_PASSWORD: ${{ secrets.FUMEN_SERVER_ADMIN_PASSWORD }}
-        EDITOR_ZIP_PATH: ${{ runner.temp }}\editor-zip\${{ needs.build.outputs.zip-file }}
-        EDITOR_BRANCH: ${{ env.Branch }}
-        EDITOR_VERSION: ${{ needs.build.outputs.version }}
-      run: |
-        if ([string]::IsNullOrWhiteSpace($env:FUMEN_SERVER_ADMIN_PASSWORD)) {
-          Write-Warning "FUMEN_SERVER_ADMIN_PASSWORD is not configured; skipping updateEditorZip."
-          return
-        }
-
-        $form = @{
-          zipFormFile = Get-Item -LiteralPath $env:EDITOR_ZIP_PATH
-          password    = $env:FUMEN_SERVER_ADMIN_PASSWORD
-          branch      = $env:EDITOR_BRANCH
-        }
-
-        try {
-          $response = Invoke-RestMethod -Method Put `
-            -Uri "https://fumen.nageki-net.com/editor/updateEditorZip" `
-            -Form $form -TimeoutSec 600
-          $response | ConvertTo-Json -Depth 5 | Write-Output
-        }
-        catch {
-          $status = $_.Exception.Response.StatusCode.value__
-          $body = $_.ErrorDetails.Message
-          if ($status -eq 400 -and $body -match 'not newer') {
-            Write-Warning "Server already has version $env:EDITOR_VERSION; skipping updateEditorZip. $body"
-            return
-          }
-          throw "updateEditorZip failed (HTTP $status): $body"
-        }
