@@ -784,3 +784,25 @@ git show -s --format='%h %ad %s%n%p' --date=iso <mergeCommit>      # 同步 merg
 - 补充（单文件发布目录收敛，[LibreWpfSourceDependencies.props](file:///f:/OngekiFumenEditor/scripts/LibreWpfSourceDependencies.props)）：新增 `EmbedProGpuDx12PayloadInSingleFile` 目标，在 `_ComputeFilesToBundle` 前清除来自 `ProGPU.Backend.Dx12`（`$(_ProGpuDx12Payload)`）的 11 个原生 DLL/清单/许可文件的 `ExcludeFromSingleFile=true`，使 `Build Program(LibreWPF)` 发布目录与经典 WPF 版一致仅保留 `Resources/`、`OngekiFumenEditor.exe`、`OngekiFumenEditor.CommandLine.exe`（自解压后随 `wgpu_native.dll` 同目录释放，本地与 CI 产物均实测双程序启动正常且 `Dumps=0`）。
 - 补充（恢复 `DisableTransitiveFrameworkReferenceDownloads=true` 并消除 `Microsoft.WindowsDesktop.App` 泄漏）：在 [LibreWpfSourceDependencies.props](file:///f:/OngekiFumenEditor/scripts/LibreWpfSourceDependencies.props) 新增 `_RemoveUnusedWindowsFormsTransitiveFrameworkReference` 剔除 `NAudio.WinForms` 泄漏的 `Microsoft.WindowsDesktop.App.WindowsForms`，在 [OngekiFumenEditor.csproj](file:///f:/OngekiFumenEditor/OngekiFumenEditor/OngekiFumenEditor.csproj) 与 [OngekiFumenEditor.CommandLine.csproj](file:///f:/OngekiFumenEditor/OngekiFumenEditor.CommandLine/OngekiFumenEditor.CommandLine.csproj) 显式声明直接框架引用 `<FrameworkReference Include="Microsoft.AspNetCore.App" />`，并移除 [BuildProgramLibreWPF.yml](file:///f:/OngekiFumenEditor/.github/workflows/BuildProgramLibreWPF.yml) 中的 `-p:DisableTransitiveFrameworkReferenceDownloads=false`。本机按 CI 完整步骤模拟发布至系统临时目录实测：`DisableTransitiveFrameworkReferenceDownloads=true`、`runtimeconfig.json` 彻底无 `Microsoft.WindowsDesktop.App`（仅含 `Microsoft.NETCore.App` 与 `Microsoft.AspNetCore.App`）、输出顶层仅 3 项（`Resources/`、`OngekiFumenEditor.exe`、`OngekiFumenEditor.CommandLine.exe`）、运行时 224 个已加载模块中来自 `Microsoft.WindowsDesktop.App` 的模块为 **0**（所有 WPF/ProGPU 程序集均由 LibreWPF 单文件包加载），CLI/GUI 启动正常且 `Dumps=0`。
 - Avalonia：本次仅修改 WPF 树，`Avalonia/` 业务代码未改动，不改变现有同步点 `8b2940785`。
+
+## 2026-12-24：修复缺少 `System.Private.Windows.Core` 登记导致拖放/右键文本框崩溃（WPF 构建配置，审计 B-32）
+
+- 分支 / 基线：`libreWPF`，HEAD `68d8c1b1`；同步点仍为 `8b2940785`，分叉基线 `a00e90ab4`，两者均未变化。
+- 现象：从工具箱拖动对象时进程退出，`FileNotFoundException: System.Private.Windows.Core, Version=10.0.0.0`。
+- 根因：源码版 `PresentationCore` 的 `Clipboard`/`DataObject`/`DragDrop` 依赖该程序集，此前由 `Microsoft.WindowsDesktop.App` 间接提供，`68d8c1b1` 移除该引用后无人提供；LibreWPF SDK 仅在 `Package` 模式将其写入 `deps.json`，本项目使用 `LocalArtifacts` 模式。输出目录即使残留该 DLL，未登记也不会被加载。
+- 修复：[LibreWpfSourceDependencies.props](file:///f:/OngekiFumenEditor/scripts/LibreWpfSourceDependencies.props) 显式引用 `LibreWPF.Transport` 包内的 `System.Private.Windows.Core.dll`（微软原版，与 `System.Drawing.Common 10.0.11` 包内文件哈希一致），不重新引入 `Microsoft.WindowsDesktop.App`。
+- 验证（隐藏桌面实跑）：Debug 构建与 Release 单文件发布版均可将 BPM Change 从工具箱拖入编辑区（BPM 数 2→3），右键工具箱搜索框正常弹出菜单，无新转储；对照组仅从 `deps.json` 去掉该登记，拖动即以相同异常崩溃。
+- 未处理：跨窗口拖放（A-04）；剪贴板旧内容（A-02）见下一节；Debug 下 `AppBootstrapper.ProcessException` 的 `throw exception;` 会覆盖原始堆栈。
+- Avalonia：本次未处理，`Avalonia/` 业务代码未改动，不改变现有同步点 `8b2940785`。
+
+## 2026-12-25：修复非 Windows 平台剪贴板返回旧内容并改用 GLFW 剪贴板（LibreWPF 子模块，审计 A-02）
+
+- 分支 / 基线：主仓库 `libreWPF`（HEAD `68d8c1b1`），子模块 `Dependences/LibreWPF` 分支 `ogkr`（HEAD `7a95fe9a1`）；同步点仍为 `8b2940785`，分叉基线 `a00e90ab4`，两者均未变化。
+- 根因：`PortableClipboardService` 只要有缓存对象就直接返回，不再读取系统剪贴板，其他程序复制的新内容永远读不到。
+- 修复：
+  - `PortableClipboardService`：每次写入后回读系统文本作为基准；读取时系统文本与基准一致则返回内部对象（保留自定义格式），不一致则视为被其他程序替换。
+  - 新增 `GlfwWpfClipboard`：非 Windows 平台在窗口线程上直接使用 GLFW 文本剪贴板，不再依赖 `xclip`/`xsel`/`wl-copy`；其他线程或窗口创建前回退到原有命令行实现。Windows 仍走 OLE，默认实现不变。
+  - `ProcessWpfClipboard`：写入类命令不再重定向 stderr，修复 `xclip` 常驻进程占住管道导致调用卡死的既有问题。
+- 验证：Ubuntu 24.04 + Xvfb 以 `xclip` 模拟其他程序，修复后 16 项检查全部通过，旧版 `PresentationCore` 同一测试 6 项失败；`PortableClipboardServiceTests` 在 Linux 上 5/5 通过，平台层剪贴板单测在 Windows 上 10/10 通过；Windows Debug 版拖放与右键菜单回归正常。
+- 限制：仅同步纯文本；未在 Linux 上运行完整编辑器验证；原生 Wayland 与 macOS 未实测；`ProGPU.Wpf.Tests` 完整工程在本机无法编译（缺 `System.Drawing.Common` 引用等既有问题），相关测试文件通过临时工程链接运行。
+- Avalonia：本次未处理，`Avalonia/` 业务代码未改动，不改变现有同步点 `8b2940785`。

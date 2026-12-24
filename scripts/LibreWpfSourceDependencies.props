@@ -36,6 +36,12 @@
             <HintPath>$(ProGpuWpfManagedReferenceRoot)%(Identity).dll</HintPath>
             <Private>true</Private>
         </Reference>
+        <!-- 源码版 PresentationCore 的 Clipboard/DataObject/DragDrop 依赖 System.Private.Windows.Core（微软原版程序集）。
+             SDK 仅在 Package 模式下将其写入 deps.json，LocalArtifacts 模式须显式引用，否则运行时抛 FileNotFoundException。 -->
+        <Reference Include="System.Private.Windows.Core" Condition="'$(PkgLibreWPF_Transport)' != ''">
+            <HintPath>$(PkgLibreWPF_Transport)\lib\net10.0\System.Private.Windows.Core.dll</HintPath>
+            <Private>true</Private>
+        </Reference>
         <_LibreProGpuManagedAssembly Include="ProGPU.Wpf;ProGPU.Wpf.Interop;ProGPU.Backend;ProGPU.Backend.Native;ProGPU.Backend.Dawn;ProGPU.DirectX;ProGPU.Scene;ProGPU.Scene.Native;ProGPU.Vector;ProGPU.Text;ProGPU.Text.Shaping;ProGPU.Compute;ProGPU.Transpiler;ProGPU.WinRT" />
         <Reference Include="@(_LibreProGpuManagedAssembly)">
             <HintPath>$(ProGpuReferenceRoot)%(Identity).dll</HintPath>
