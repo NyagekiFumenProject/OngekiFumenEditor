@@ -785,6 +785,15 @@ git show -s --format='%h %ad %s%n%p' --date=iso <mergeCommit>      # 同步 merg
 - 补充（恢复 `DisableTransitiveFrameworkReferenceDownloads=true` 并消除 `Microsoft.WindowsDesktop.App` 泄漏）：在 [LibreWpfSourceDependencies.props](file:///f:/OngekiFumenEditor/scripts/LibreWpfSourceDependencies.props) 新增 `_RemoveUnusedWindowsFormsTransitiveFrameworkReference` 剔除 `NAudio.WinForms` 泄漏的 `Microsoft.WindowsDesktop.App.WindowsForms`，在 [OngekiFumenEditor.csproj](file:///f:/OngekiFumenEditor/OngekiFumenEditor/OngekiFumenEditor.csproj) 与 [OngekiFumenEditor.CommandLine.csproj](file:///f:/OngekiFumenEditor/OngekiFumenEditor.CommandLine/OngekiFumenEditor.CommandLine.csproj) 显式声明直接框架引用 `<FrameworkReference Include="Microsoft.AspNetCore.App" />`，并移除 [BuildProgramLibreWPF.yml](file:///f:/OngekiFumenEditor/.github/workflows/BuildProgramLibreWPF.yml) 中的 `-p:DisableTransitiveFrameworkReferenceDownloads=false`。本机按 CI 完整步骤模拟发布至系统临时目录实测：`DisableTransitiveFrameworkReferenceDownloads=true`、`runtimeconfig.json` 彻底无 `Microsoft.WindowsDesktop.App`（仅含 `Microsoft.NETCore.App` 与 `Microsoft.AspNetCore.App`）、输出顶层仅 3 项（`Resources/`、`OngekiFumenEditor.exe`、`OngekiFumenEditor.CommandLine.exe`）、运行时 224 个已加载模块中来自 `Microsoft.WindowsDesktop.App` 的模块为 **0**（所有 WPF/ProGPU 程序集均由 LibreWPF 单文件包加载），CLI/GUI 启动正常且 `Dumps=0`。
 - Avalonia：本次仅修改 WPF 树，`Avalonia/` 业务代码未改动，不改变现有同步点 `8b2940785`。
 
+## 2026-12-24：LibreWPF 跨平台风险审计（仅新增文档，WPF）
+
+- 分支 / 基线：`libreWPF`，审计对象 HEAD `68d8c1b1`；同步点仍为 `8b2940785`，分叉基线 `a00e90ab4`，两者均未变化。
+- 内容：按 A/B/C/D 四类审阅 WPF 树及 LibreWPF、ProGPU、Gemini 等依赖的跨平台风险，共 71 条（A 16、B 36、C 15、D 4），每条附代码位置、LibreWPF 侧依据与建议。未修改任何产品代码。
+- 审计发现的 Windows 现有问题（审计时均**未修复**；B-32、A-15 已在后续修复，见下文 2026-12-24 与 2026-12-26 两节）：缺 `System.Private.Windows.Core.dll`，右键文本框或拖工具箱对象时进程退出（B-32）；面板浮动崩溃（A-15）；打开脚本后移动鼠标崩溃（A-11）；脚本编辑器输入依赖 WinForms（A-12）。
+- 验证：Windows Release 产物在隐藏桌面实跑；Linux（WSL Ubuntu 24.04 + 虚拟显示器）在临时副本中修补后，主窗口、打开工程、滚动、播放正常，命令行 `convert` 与 `acb` 可用。macOS 未实跑。
+- 文档：[librewpf-cross-platform-audit-2026-12-23.html](file:///f:/OngekiFumenEditor/OngekiFumenEditor/docs/librewpf-cross-platform-audit-2026-12-23.html)。
+- Avalonia：本次未处理，`Avalonia/` 业务代码未改动，不改变现有同步点 `8b2940785`。
+
 ## 2026-12-24：修复缺少 `System.Private.Windows.Core` 登记导致拖放/右键文本框崩溃（WPF 构建配置，审计 B-32）
 
 - 分支 / 基线：`libreWPF`，HEAD `68d8c1b1`；同步点仍为 `8b2940785`，分叉基线 `a00e90ab4`，两者均未变化。
@@ -805,4 +814,25 @@ git show -s --format='%h %ad %s%n%p' --date=iso <mergeCommit>      # 同步 merg
   - `ProcessWpfClipboard`：写入类命令不再重定向 stderr，修复 `xclip` 常驻进程占住管道导致调用卡死的既有问题。
 - 验证：Ubuntu 24.04 + Xvfb 以 `xclip` 模拟其他程序，修复后 16 项检查全部通过，旧版 `PresentationCore` 同一测试 6 项失败；`PortableClipboardServiceTests` 在 Linux 上 5/5 通过，平台层剪贴板单测在 Windows 上 10/10 通过；Windows Debug 版拖放与右键菜单回归正常。
 - 限制：仅同步纯文本；未在 Linux 上运行完整编辑器验证；原生 Wayland 与 macOS 未实测；`ProGPU.Wpf.Tests` 完整工程在本机无法编译（缺 `System.Drawing.Common` 引用等既有问题），相关测试文件通过临时工程链接运行。
+- Avalonia：本次未处理，`Avalonia/` 业务代码未改动，不改变现有同步点 `8b2940785`。
+
+## 2026-12-26：修复面板浮动崩溃并支持跨窗口拖放（gemini / LibreWPF / ProGPU 子模块，审计 A-14、A-15、A-04）
+
+- 分支 / 基线：主仓库 `libreWPF`（改动前 HEAD `fb0b7995`）；子模块提交 `Dependences/gemini` `b4df90e`→`a3c4fe249`、`Dependences/LibreWPF` `4ac9a5d54`→`100a65a69`、`Dependences/ProGPU` `c1de7bac5`→`058e2a0be`；同步点仍为 `8b2940785`，分叉基线 `a00e90ab4`，两者均未变化。
+- 现象：把面板拖出或点菜单 Float 时进程崩溃（A-15）；Linux 上 AvalonDock 直接调用 user32/kernel32，显示主窗口即崩溃（A-14）；拖放只能落在拖动源所在的窗口（A-04）。
+- 根因：LibreWPF 便携窗口的 `WindowInteropHelper.Handle` 不是真正的 HWND，NuGet 版 AvalonDock 却直接拿它调用 Win32；`PortableDragDropOperation` 只对拖动源窗口做命中测试。
+- 修复：
+  - gemini：新增 `Dependences/AvalonDock`（上游 `v4.72.1` 源码，Ms-PL），`Gemini.csproj` 改为引用该工程；程序集身份与 NuGet 版一致，`Dirkster.AvalonDock.Themes.VS2013` 仍用 NuGet 包；`OngekiFumenEditor.sln` 已加入该工程。便携窗口改由托管代码处理移动、缩放、最大化和标题栏菜单；停靠指示与分隔条残影画进宿主窗口的 `AdornerLayer`（Windows 上 D3D12 窗口表面不支持透明）；非 Windows 平台不再调用 Win32。
+  - LibreWPF：`ProGpuWpfWindowHost.SetWindowState` 状态未变时不重复设置，避免隐藏窗口被提前显示并抢走激活；不激活显示的窗口被明确激活后恢复正常激活行为；`Popup` 在非 Windows 平台不再调用 `GetCursor`；拖放按屏幕坐标在本进程窗口中查找最上层落点，遵守窗口所有权、激活顺序、`Topmost` 与模态限制。
+  - ProGPU：X11 不激活显示窗口时设置 `_NET_WM_USER_TIME=0`，避免窗口管理器把焦点给新窗口而中断拖动。
+- 验证：
+  - Windows Debug（隐藏桌面，投递消息模拟鼠标）：拖出、重新停靠、移动、缩放、双击最大化与还原、自动隐藏、文档标签拖出、带浮动窗口重启恢复均正常；从停靠和浮动的工具箱各连续拖放 4 次，以 MCP 查询核对，每次恰好新增 1 个对应对象。
+  - Windows Release 单文件发布版：浮动、跨窗口拖放 2 次、重新停靠正常，无转储。
+  - Linux（Ubuntu 24.04 + Xvfb + openbox，AvalonDock 小程序，未使用 Win32 替身库）：启动、拖出、停靠、缩放、双击最大化、自动隐藏、跨窗口拖放正常。
+- 限制：Linux 未运行完整编辑器；macOS、多显示器不同缩放、浮动窗口互相停靠未实测；原生 Wayland 不提供窗口全局位置，跨窗口拖放不适用（默认走 XWayland）；拖放到其他程序仍不支持。
+- 文档：审计报告 [librewpf-cross-platform-audit-2026-12-23.html](file:///f:/OngekiFumenEditor/OngekiFumenEditor/docs/librewpf-cross-platform-audit-2026-12-23.html) 已将 B-32、A-02、A-14、A-15、A-04 标记为已处理，并记录下列遗留问题。
+- 遗留问题（均未修复）：
+  - 每次启动后第一次右键面板标题栏不弹菜单，之后正常；停靠状态同样如此，原因未查。
+  - 打开谱面时偶发永久卡死：离屏特效预热线程与 UI 线程以相反顺序获取 `RenderLock` 与 `WgpuDeviceResourceDomain._sync`，由 LibreWPF 提交 `289cc77c3` 引入。
+  - 打开谱面后关闭程序会崩溃（退出过程中新建 `FumenVisualEditorView`）；换回 NuGet 版 AvalonDock 同样复现。
 - Avalonia：本次未处理，`Avalonia/` 业务代码未改动，不改变现有同步点 `8b2940785`。
